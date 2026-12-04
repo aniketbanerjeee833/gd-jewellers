@@ -100,6 +100,1163 @@ const buildLegacyInvoiceNumber = (
 
 
 
+
+// const addSale = async (req, res, next) => {
+//   let connection;
+
+//   try {
+//     connection = await db.getConnection();
+//     await connection.beginTransaction();
+
+//     // =========================================================
+//     // 1. SANITIZE + ZOD VALIDATION
+//     // =========================================================
+
+//     const cleanData = sanitizeObject(req.body);
+
+//     const validation = saleSchema.safeParse(cleanData);
+
+//     if (!validation.success) {
+//       await connection.rollback();
+
+//       return res.status(400).json({
+//         errors: validation.error.errors,
+//       });
+//     }
+
+//     const {
+//       Sale_Mode,          // 🔹 "Credit" | "Cash" — request/controller logic only, never stored
+//       Party_Name,
+//       Billing_Name,        // 🔹 invoice snapshot field
+//       Phone_Number,
+//       Billing_Address,
+//       GSTIN,
+//       Invoice_Number,
+//       Invoice_Number_Prefix,
+//       Invoice_Number_Value,
+//       Invoice_Date,
+//       Delivery_Date,
+//       State_Of_Supply,
+
+
+//       Tax_Type,
+//       Making_Charges_Percentage,
+//       Making_Charges_Amount,
+//       Huid_Charges_Amount,
+//       Huid_Tax_Type,
+//       Transaction_Discount_Percentage,
+//       Transaction_Discount_Amount,
+//       Total_Amount,
+//       Round_Off,
+//       Total_Received,
+//       Balance_Due,
+//       splits,
+//       Terms_Conditions_Id,          // nullable int — null if user typed fresh or cleared
+//       Terms_Conditions_Description,
+//       items,
+
+//     } = validation.data;
+
+//     const saleMode = Sale_Mode === "Cash" ? "Cash" : "Credit"; // default Credit if missing/unexpected
+//     console.log("Sale mode:", saleMode);
+//     // =========================================================
+//     // 2. TOTAL AMOUNT
+//     // =========================================================
+
+//     const totalAmount = Number(Total_Amount) || 0;
+//     const roundOffValue = Number(Round_Off) || 0
+
+//     // =========================================================
+//     // 3. SALE PAYMENT SPLITS
+//     //
+//     // CREDIT: existing behavior — first split kept even at ₹0,
+//     //         later ₹0 splits dropped, positive splits kept.
+//     //
+//     // CASH: sum of splits MUST equal totalAmount exactly.
+//     //       Always fully paid — Total_Received/Balance_Due are
+//     //       computed here, never trusted from frontend.
+//     // =========================================================
+//     let termsId = null;
+//     let termsDescription = null;
+
+
+
+//     if (
+//       Terms_Conditions_Id &&
+//       Terms_Conditions_Description?.trim()
+//     ) {
+//       // Template selected and untouched
+//       termsId = Number(Terms_Conditions_Id);
+//       termsDescription = Terms_Conditions_Description.trim();
+
+//     } else if (Terms_Conditions_Description?.trim()) {
+//       // Custom / edited description
+//       // UI has already cleared the template ID/title
+//       termsId = null;
+//       termsDescription = Terms_Conditions_Description.trim();
+//     }
+
+//     // Otherwise:
+//     // termsId = null
+//     // termsDescription = null
+//     if (termsId) {
+//       const [[selectedTerm]] = await connection.query(
+//         `SELECT id
+//      FROM terms_conditions
+//      WHERE id = ?
+//        AND Sale_Invoice = 1
+//      LIMIT 1`,
+//         [termsId]
+//       );
+
+//       if (!selectedTerm) {
+//         await connection.rollback();
+
+//         return res.status(400).json({
+//           success: false,
+//           message: "Invalid Terms & Conditions for Sale Invoice.",
+//         });
+//       }
+//     }
+
+//     let validSplits = [];
+
+//     if (totalAmount > 0) {
+//       const normalizedSplits = (splits || [])
+//         .filter((split) => {
+//           // Must have payment type
+//           if (!split.Payment_Type) {
+//             return false;
+//           }
+
+//           // Bank must have selected bank account
+//           if (
+//             split.Payment_Type === "Bank" &&
+//             !split.Bank_Account_Id
+//           ) {
+//             return false;
+//           }
+
+//           return true;
+//         })
+//         .map((split) => ({
+//           ...split,
+//           Amount: Number(split.Amount) || 0,
+//         }));
+
+//       if (saleMode === "Cash") {
+//         // 🔹 Cash mode: keep every split with a real amount (no first-at-₹0 exception —
+//         //    a cash sale must be exactly and fully paid, so a ₹0 placeholder split is meaningless)
+//         validSplits = normalizedSplits.filter((split) => split.Amount > 0);
+//       } else {
+//         // 🔹 Credit mode — unchanged existing logic
+//         validSplits = normalizedSplits.filter(
+//           (split, index) => {
+//             // FIRST valid payment method: always preserve, even ₹0
+//             if (index === 0) {
+//               return true;
+//             }
+//             // Every payment after first: only preserve positive amount
+//             return split.Amount > 0;
+//           }
+//         );
+//       }
+//     }
+
+//     // =========================================================
+//     // 4. TOTAL RECEIVED / BALANCE DUE
+//     //
+//     // Backend calculates this. Don't trust Total_Received/Balance_Due
+//     // coming from frontend, especially for Cash mode.
+//     // =========================================================
+
+//     let totalReceived;
+//     let balanceDue;
+
+//     if (saleMode === "Cash") {
+//       // 🔹 Cash sale must be fully paid — enforced here, not trusted from frontend
+//       totalReceived = totalAmount;
+//       balanceDue = 0;
+
+//       if (totalAmount > 0) {
+//         const splitsSum = validSplits.reduce(
+//           (sum, split) => sum + (Number(split.Amount) || 0),
+//           0
+//         );
+
+//         if (Math.round(splitsSum * 100) !== Math.round(totalAmount * 100)) {
+//           await connection.rollback();
+//           return res.status(400).json({
+//             success: false,
+//             message:
+//               splitsSum < totalAmount
+//                 ? "Cash sale must be fully paid."
+//                 : "Payment exceeds the total amount.",
+//           });
+//         }
+//       }
+//     } else {
+//       // 🔹 Credit mode — unchanged existing logic
+//       totalReceived = validSplits.reduce(
+//         (sum, split) => sum + (Number(split.Amount) || 0),
+//         0
+//       );
+//       balanceDue = totalAmount - totalReceived;
+//     }
+
+//     // =========================================================
+//     // 6. PAYMENT VALIDATION
+//     // =========================================================
+
+//     if (totalReceived > totalAmount) {
+//       await connection.rollback();
+
+//       return res.status(400).json({
+//         success: false,
+//         message:
+//           "Received amount should be less than or equal to Total Amount",
+//       });
+//     }
+
+//     // Only validate when an actual payment exists
+//     if (totalReceived > 0) {
+//       try {
+//         validateSplits(validSplits, totalReceived);
+//       } catch (validationErr) {
+//         await connection.rollback();
+
+//         return res.status(400).json({
+//           success: false,
+//           message: validationErr.message,
+//         });
+//       }
+//     }
+
+
+
+
+//     // =========================================================
+//     // RESOLVE PARTY
+//     // =========================================================
+
+//     let Party_Id;
+//     let resolvedPartyName;
+
+//     if (saleMode === "Credit") {
+//       // Credit sale MUST have a party
+//       if (!Party_Name?.trim()) {
+//         await connection.rollback();
+
+//         return res.status(400).json({
+//           success: false,
+//           message: "Party is required for a Credit sale.",
+//         });
+//       }
+
+//       resolvedPartyName = Party_Name.trim();
+
+//     } else {
+//       // Cash mode:
+//       // blank party -> special system "Cash Sale" party
+//       // selected party -> normal party
+//       resolvedPartyName = Party_Name?.trim() || "Cash Sale";
+//     }
+
+
+//     // =========================================================
+//     // IS THIS THE SPECIAL CASH SALE PARTY?
+//     // =========================================================
+
+//     const isCashSaleParty = resolvedPartyName.toLowerCase() === "cash sale";
+
+
+//     // =========================================================
+//     // FIND PARTY
+//     // =========================================================
+
+//     const [partyRows] = await connection.execute(
+//       `SELECT *
+//    FROM add_party
+//    WHERE TRIM(Party_Name) = TRIM(?)
+//    LIMIT 1`,
+//       [resolvedPartyName]
+//     );
+
+
+//     // =========================================================
+//     // CASE 1: PARTY DOES NOT EXIST
+//     // =========================================================
+
+//     if (partyRows.length === 0) {
+
+//       // =======================================================
+//       // A. CREATE SPECIAL "CASH SALE" PARTY
+//       // =======================================================
+//       //
+//       // Cash Sale is only an accounting/system party.
+//       //
+//       // DON'T put invoice customer details into its master:
+//       // - Billing_Name
+//       // - Phone_Number
+//       // - GSTIN
+//       // - Billing_Address
+//       //
+//       // Those belong to add_sale.
+//       // =======================================================
+
+//       if (isCashSaleParty) {
+
+//         const [partyResult] = await connection.execute(
+//           `INSERT INTO add_party
+//        (
+//          Party_Name,
+//          created_at,
+//          updated_at
+//        )
+//        VALUES (?, NOW(), NOW())`,
+//           [resolvedPartyName]
+//         );
+
+//         const partyIdNumber = partyResult.insertId;
+
+//         Party_Id =
+//           "PTY" +
+//           partyIdNumber.toString().padStart(3, "0");
+
+//         await connection.execute(
+//           `UPDATE add_party
+//        SET Party_Id = ?
+//        WHERE id = ?`,
+//           [
+//             Party_Id,
+//             partyIdNumber,
+//           ]
+//         );
+
+//       }
+
+//       // =======================================================
+//       // B. CREATE NEW NORMAL PARTY
+//       // =======================================================
+
+//       else {
+
+//         const [partyResult] = await connection.execute(
+//           `INSERT INTO add_party
+//        (
+//          Party_Name,
+//          Billing_Name,
+//          Phone_Number,
+//          GSTIN,
+//          created_at,
+//          updated_at
+//        )
+//        VALUES (?, ?, ?, ?, NOW(), NOW())`,
+//           [
+//             resolvedPartyName,
+//             cleanValue(Billing_Name),
+//             cleanValue(Phone_Number),
+//             cleanValue(GSTIN),
+//           ]
+//         );
+
+//         const partyIdNumber = partyResult.insertId;
+
+//         Party_Id =
+//           "PTY" +
+//           partyIdNumber.toString().padStart(3, "0");
+
+//         await connection.execute(
+//           `UPDATE add_party
+//        SET Party_Id = ?
+//        WHERE id = ?`,
+//           [
+//             Party_Id,
+//             partyIdNumber,
+//           ]
+//         );
+
+
+//         // =====================================================
+//         // FIRST BILLING ADDRESS -> DEFAULT ADDRESS
+//         // =====================================================
+
+//         if (Billing_Address?.trim()) {
+
+//           await connection.execute(
+//             `INSERT INTO add_party_addresses
+//          (
+//            Party_Id,
+//            Address_Type,
+//            Address_Text,
+//            Is_Default,
+//            created_at,
+//            updated_at
+//          )
+//          VALUES (?, 'Billing', ?, 1, NOW(), NOW())`,
+//             [
+//               Party_Id,
+//               Billing_Address.trim(),
+//             ]
+//           );
+//         }
+//       }
+
+//     }
+
+
+//     // =========================================================
+//     // CASE 2: PARTY ALREADY EXISTS
+//     // =========================================================
+
+//     else {
+
+//       const existingParty = partyRows[0];
+
+//       Party_Id = existingParty.Party_Id;
+
+
+//       // =======================================================
+//       // SPECIAL "CASH SALE"
+//       // =======================================================
+//       //
+//       // DO NOTHING TO MASTER.
+//       //
+//       // Every invoice may belong to a different walk-in
+//       // customer, so invoice details must NOT modify Cash Sale.
+//       // =======================================================
+
+//       if (isCashSaleParty) {
+
+//         // Intentionally empty.
+//         //
+//         // DON'T update:
+//         // add_party.Billing_Name
+//         // add_party.Phone_Number
+//         // add_party.GSTIN
+//         // add_party_addresses
+//       }
+
+
+//       // =======================================================
+//       // NORMAL EXISTING PARTY
+//       // =======================================================
+
+//       else {
+
+//         // =====================================================
+//         // 1. BILLING NAME
+//         //
+//         // Initialize master only if currently blank.
+//         // =====================================================
+
+//         if (
+//           !existingParty.Billing_Name?.trim() &&
+//           Billing_Name?.trim()
+//         ) {
+
+//           await connection.execute(
+//             `UPDATE add_party
+//          SET
+//            Billing_Name = ?,
+//            updated_at = NOW()
+//          WHERE Party_Id = ?`,
+//             [
+//               //Billing_Name.trim(),
+//               cleanValue(Billing_Name),
+//               Party_Id,
+//             ]
+//           );
+//         }
+
+
+//         // =====================================================
+//         // 2. PHONE NUMBER
+//         //
+//         // Initialize master only if currently blank.
+//         // =====================================================
+
+//         if (
+//           !existingParty.Phone_Number?.trim() &&
+//           Phone_Number?.trim()
+//         ) {
+
+//           await connection.execute(
+//             `UPDATE add_party
+//          SET
+//            Phone_Number = ?,
+//            updated_at = NOW()
+//          WHERE Party_Id = ?`,
+//             [
+//               Phone_Number.trim(),
+//               Party_Id,
+//             ]
+//           );
+//         }
+
+
+//         // =====================================================
+//         // 3. BILLING ADDRESS
+//         //
+//         // Initialize only if NO billing address exists.
+//         // =====================================================
+
+//         if (Billing_Address?.trim()) {
+
+//           const [[{ addrCount }]] =
+//             await connection.query(
+//               `SELECT COUNT(*) AS addrCount
+//            FROM add_party_addresses
+//            WHERE Party_Id = ?
+//              AND Address_Type = 'Billing'`,
+//               [Party_Id]
+//             );
+
+//           if (Number(addrCount) === 0) {
+
+//             await connection.execute(
+//               `INSERT INTO add_party_addresses
+//            (
+//              Party_Id,
+//              Address_Type,
+//              Address_Text,
+//              Is_Default,
+//              created_at,
+//              updated_at
+//            )
+//            VALUES (?, 'Billing', ?, 1, NOW(), NOW())`,
+//               [
+//                 Party_Id,
+//                 Billing_Address.trim(),
+//               ]
+//             );
+//           }
+//         }
+
+//         // GSTIN:
+//         // readonly in Sale UI.
+//         // Don't update an existing party's GSTIN from sale.
+//       }
+//     }
+
+
+
+//     // =========================================================
+//     // 8. ACTIVE FINANCIAL YEAR
+//     // =========================================================
+
+//     const [fy] = await connection.query(
+//       `SELECT Financial_Year
+//        FROM financial_year
+//        WHERE Current_Financial_Year = 1
+//        LIMIT 1`
+//     );
+
+//     if (fy.length === 0) {
+//       await connection.rollback();
+
+//       return res.status(400).json({
+//         success: false,
+//         message:
+//           "No active financial year found. Please set one in settings.",
+//       });
+//     }
+
+//     const activeFY = fy[0].Financial_Year;
+
+//     // =========================================================
+//     // 9. CREATE SALE HEADER
+//     //
+//     // Billing_Name / Phone_Number / Billing_Address stored here
+//     // as this invoice's own snapshot — independent of party master.
+//     // =========================================================
+//     const transactionDiscountPercentage =
+//       normalizeNumber(Transaction_Discount_Percentage);
+
+//     const transactionDiscountAmount =
+//       normalizeNumber(Transaction_Discount_Amount);
+//     if (
+//       transactionDiscountPercentage !== null &&
+//       transactionDiscountPercentage > 100
+//     ) {
+//       return res.status(400).json({
+//         success: false,
+//         message: "Transaction discount percentage cannot be greater than 100%",
+//       });
+//     }
+
+//     const cleanTransactionDiscountPercentage =
+//       transactionDiscountPercentage > 0
+//         ? transactionDiscountPercentage
+//         : null;
+
+//     const cleanTransactionDiscountAmount =
+//       transactionDiscountAmount > 0
+//         ? transactionDiscountAmount
+//         : null;
+
+
+//     // =========================================================
+//     // INVOICE NUMBER + TRANSACTION PREFIX SEQUENCE
+//     // =========================================================
+
+//     const invoicePrefix =
+//       String(
+//         Invoice_Number_Prefix ?? ""
+//       ).trim() || "None";
+
+//     const invoiceValueString =
+//       String(
+//         Invoice_Number_Value ?? ""
+//       ).trim();
+
+//     let invoiceNumberValue = null;
+
+//     // ---------------------------------------------------------
+//     // Validate numeric invoice value
+//     // ---------------------------------------------------------
+
+//     if (invoiceValueString !== "") {
+
+//       if (!/^\d+$/.test(invoiceValueString)) {
+//         await connection.rollback();
+
+//         return res.status(400).json({
+//           success: false,
+//           message:
+//             "Invoice number must contain only digits.",
+//         });
+//       }
+
+//       invoiceNumberValue =
+//         Number(invoiceValueString);
+//     }
+
+
+//     // ---------------------------------------------------------
+//     // Handle prefix sequence
+//     // ---------------------------------------------------------
+
+//     if (invoiceNumberValue !== null) {
+
+//       const [prefixRows] =
+//         await connection.execute(
+//           `
+//       SELECT
+//         id,
+//         transaction_type,
+//         prefix_name,
+//         last_number,
+//         is_active
+//       FROM transactions_prefixes
+//       WHERE transaction_type = 'sale'
+//         AND prefix_name = ?
+//       LIMIT 1
+//       FOR UPDATE
+//       `,
+//           [invoicePrefix]
+//         );
+
+//       if (prefixRows.length === 0) {
+
+//         await connection.rollback();
+
+//         return res.status(400).json({
+//           success: false,
+//           message:
+//             `Invoice prefix "${invoicePrefix}" does not exist.`,
+//         });
+//       }
+
+//       const prefixRow =
+//         prefixRows[0];
+
+//       const currentLastNumber =
+//         Number(prefixRow.last_number) || 0;
+
+//       // 0 is meaningless, so never update
+//       // the sequence to 0.
+//       if (
+//         invoiceNumberValue >
+//         currentLastNumber
+//       ) {
+
+//         await connection.execute(
+//           `
+//       UPDATE transactions_prefixes
+//       SET last_number = ?
+//       WHERE id = ?
+//       `,
+//           [
+//             invoiceNumberValue,
+//             prefixRow.id,
+//           ]
+//         );
+//       }
+//     }
+
+
+//     // =========================================================
+//     // BUILD LEGACY INVOICE NUMBER
+//     // =========================================================
+
+//     const invoiceNumber =
+//       buildLegacyInvoiceNumber(
+//         invoicePrefix,
+//         invoiceNumberValue
+//       );
+//     // =========================================================
+//     // CHECK INVOICE NUMBER UNIQUENESS
+//     // =========================================================
+
+//     if (invoiceNumber !== null) {
+
+//       const [duplicateRows] =
+//         await connection.execute(
+//           `
+//       SELECT id
+//       FROM add_sale
+//       WHERE Invoice_Number = ?
+//       LIMIT 1
+//       FOR UPDATE
+//       `,
+//           [invoiceNumber]
+//         );
+
+//       if (duplicateRows.length > 0) {
+
+//         await connection.rollback();
+
+//         return res.status(400).json({
+//           success: false,
+//           message:
+//             `Invoice number "${invoiceNumber}" already exists.`,
+//         });
+//       }
+//     }
+//     //   const [saleResult] = await connection.execute(
+//     //     `INSERT INTO add_sale
+//     //  (
+//     //     Party_Id,
+//     //     Billing_Name,
+//     //     Phone_Number,
+//     //     Billing_Address,
+//     //     Invoice_Number,
+//     //     Invoice_Number_Prefix,
+//     //     Invoice_Number_Value,
+//     //     Invoice_Date,
+//     //     Financial_Year,
+//     //     State_Of_Supply,
+//     //     Transaction_Discount_Percentage,
+//     //     Transaction_Discount_Amount,
+//     //     Total_Amount,
+//     //     Round_Off,
+//     //     Total_Received,
+//     //     Balance_Due,
+//     //     Terms_Conditions_Id,
+//     //     Terms_Conditions_Description,
+//     //     created_at,
+//     //     updated_at
+//     //  )
+//     //  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+//     //     [
+//     //       Party_Id,
+//     //       cleanValue(Billing_Name),
+//     //       cleanValue(Phone_Number),
+//     //       cleanValue(Billing_Address),
+
+//     //       invoiceNumber,
+//     //       invoicePrefix,
+//     //       invoiceNumberValue,
+
+//     //       Invoice_Date,
+//     //       activeFY,
+//     //       cleanValue(State_Of_Supply),
+//     //       cleanTransactionDiscountPercentage,
+//     //       cleanTransactionDiscountAmount,
+//     //       totalAmount,
+//     //       roundOffValue,
+//     //       totalReceived,
+//     //       balanceDue,
+//     //       termsId,
+//     //       termsDescription,
+//     //     ]
+//     //   );
+//     const [saleResult] = await connection.execute(
+//       `INSERT INTO add_sale
+//   (
+//     Party_Id,
+//     Billing_Name,
+//     Phone_Number,
+//     Billing_Address,
+
+//     Invoice_Number,
+//     Invoice_Number_Prefix,
+//     Invoice_Number_Value,
+//     Invoice_Date,
+//     Delivery_Date,
+//     Financial_Year,
+//     State_Of_Supply,
+//     Tax_Type,
+//     Making_Charges_Percentage,
+//     Making_Charges_Amount,
+//     Huid_Charges_Amount,
+//     Huid_Tax_Type,
+//     Transaction_Discount_Percentage,
+//     Transaction_Discount_Amount,
+//     Total_Amount,
+//     Round_Off,
+//     Total_Received,
+//     Balance_Due,
+//     Terms_Conditions_Id,
+//     Terms_Conditions_Description,
+//     created_at,
+//     updated_at
+//   )
+//   VALUES (
+//     ?, ?,  ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+//     ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW()
+//   )`,
+//       [
+//         Party_Id,
+//         cleanValue(Billing_Name),
+//         cleanValue(Phone_Number),
+//         cleanValue(Billing_Address),
+
+
+//         invoiceNumber,
+//         invoicePrefix,
+//         invoiceNumberValue,
+
+//         Invoice_Date,
+//         Delivery_Date || null,
+//         activeFY,
+//         cleanValue(State_Of_Supply),
+
+//         cleanValue(Tax_Type) || "None",
+//         normalizeNumber(Making_Charges_Percentage),
+//         normalizeNumber(Making_Charges_Amount) ?? 0,
+//         normalizeNumber(Huid_Charges_Amount) ?? 0,
+//         cleanValue(Huid_Tax_Type) || "None",
+
+//         cleanTransactionDiscountPercentage,
+//         cleanTransactionDiscountAmount,
+
+//         totalAmount,
+//         roundOffValue,
+//         totalReceived,
+//         balanceDue,
+
+//         termsId,
+//         termsDescription,
+//       ]
+//     );
+
+
+//     const saleIdNumber = saleResult.insertId;
+
+//     const newSaleId =
+//       "SAL" + saleIdNumber.toString().padStart(3, "0");
+
+//     await connection.execute(
+//       `UPDATE add_sale
+//        SET Sale_Id = ?
+//        WHERE id = ?`,
+//       [newSaleId, saleIdNumber]
+//     );
+
+//     // =========================================================
+//     // 10. PAYMENT SPLITS
+//     //
+//     // Use validSplits, NOT original splits, for BOTH modes.
+//     // Cash mode: validSplits sums exactly to totalAmount (enforced above),
+//     // so payment_splits/bank_transactions/cash_transactions stay
+//     // consistent with add_sale.Total_Received.
+//     // =========================================================
+//     // console.log("🔍 BEFORE INSERT PAYMENT SPLITS");
+//     // console.log("saleIdNumber:", saleIdNumber);
+//     // console.log("newSaleId:", newSaleId);
+//     // console.log("validSplits:", JSON.stringify(validSplits, null, 2));
+
+//     if (validSplits.length > 0) {
+//       await insertPaymentSplits({
+//         connection,
+//         sourceType: "Sale",
+//         sourceId: saleIdNumber,
+//         partyName: resolvedPartyName,
+//         txnDate: Invoice_Date,
+//         splits: validSplits,
+//       });
+//     }
+
+//     // =========================================================
+//     // 11. PARTY LEDGER
+//     // =========================================================
+
+//     await recordPartyLedger({
+//       connection,
+//       partyId: Party_Id,
+//       txnType: "Sale",
+//       referenceId: saleIdNumber,
+//       amount: totalAmount,
+//       txnDate: Invoice_Date,
+//       //docNumber: Invoice_Number,
+//       docNumber: invoiceNumber,
+//       balanceDue,
+//     });
+
+
+//     // =========================================================
+//     // 12. INSERT SALE ITEMS — NO STOCK UPDATE
+//     // =========================================================
+
+
+//     for (const item of items || []) {
+//       if (!item.Item_Name?.trim()) {
+//         if ((normalizeNumber(item.Amount) ?? 0) > 0) {
+//           await connection.rollback();
+
+//           return res.status(400).json({
+//             success: false,
+//             message: "Please enter an item name for the row.",
+//           });
+//         }
+
+//         continue;
+//       }
+
+//       const {
+//         Item_Id: submittedItemId,
+//         Item_Name,
+//         Item_HSN,
+//         Item_Category,
+//         Quantity,
+//         Item_Unit,
+//         Sale_Price,
+//         Amount,
+//       } = item;
+
+//       const quantity = normalizeNumber(Quantity) ?? 0;
+//       const salePrice = normalizeNumber(Sale_Price) ?? 0;
+//       const amount = normalizeNumber(Amount) ?? 0;
+
+//       if (quantity <= 0) {
+//         await connection.rollback();
+
+//         return res.status(400).json({
+//           success: false,
+//           message: `Invalid quantity for ${Item_Name}.`,
+//         });
+//       }
+
+//       let Item_Id;
+//       let dbItem;
+
+//       // =====================================================
+//       // 1. FIND EXISTING ITEM BY ITEM ID OR ITEM NAME
+//       // =====================================================
+
+//       let itemRows = [];
+
+//       if (submittedItemId?.trim()) {
+//         [itemRows] = await connection.execute(
+//           `SELECT
+//          id,
+//          Item_Id,
+//          Item_Name,
+//          Item_HSN,
+//          Item_Category,
+//          Primary_Unit,
+//          Secondary_Unit
+//        FROM add_item
+//        WHERE Item_Id = ?
+//        LIMIT 1`,
+//           [submittedItemId.trim()]
+//         );
+//       } else {
+//         [itemRows] = await connection.execute(
+//           `SELECT
+//          id,
+//          Item_Id,
+//          Item_Name,
+//          Item_HSN,
+//          Item_Category,
+//          Primary_Unit,
+//          Secondary_Unit
+//        FROM add_item
+//        WHERE TRIM(Item_Name) = TRIM(?)
+//        LIMIT 1`,
+//           [Item_Name.trim()]
+//         );
+//       }
+
+//       // =====================================================
+//       // 2. CREATE NEW ITEM IF NOT FOUND
+//       // =====================================================
+
+//       if (itemRows.length === 0) {
+//         const selectedUnit = Item_Unit || null;
+
+//         const [itemResult] = await connection.execute(
+//           `INSERT INTO add_item
+//       (
+//         Item_Name,
+//         Item_HSN,
+//         Item_Unit,
+//         Item_Category,
+//         Primary_Unit,
+//         Secondary_Unit,
+//         Conversion_Rate,
+//         Sale_Price,
+//         created_at,
+//         updated_at
+//       )
+//       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+//           [
+//             Item_Name.trim(),
+//             cleanValue(Item_HSN),
+//             Item_Unit || "",
+//             Item_Category || "",
+//             selectedUnit,
+//             null,
+//             null,
+//             salePrice,
+//           ]
+//         );
+
+//         const itemIdNum = itemResult.insertId;
+
+//         Item_Id = "ITM" + itemIdNum.toString().padStart(3, "0");
+
+//         await connection.execute(
+//           `UPDATE add_item
+//        SET Item_Id = ?
+//        WHERE id = ?`,
+//           [Item_Id, itemIdNum]
+//         );
+
+//         dbItem = {
+//           Item_Id,
+//           Primary_Unit: selectedUnit,
+//           Secondary_Unit: null,
+//         };
+//       } else {
+//         // =====================================================
+//         // 3. EXISTING ITEM
+//         // =====================================================
+
+//         dbItem = itemRows[0];
+//         Item_Id = dbItem.Item_Id;
+
+//         if (!Item_Id) {
+//           await connection.rollback();
+
+//           return res.status(400).json({
+//             success: false,
+//             message: `Existing item has no Item ID: ${Item_Name}.`,
+//           });
+//         }
+//       }
+
+//       // =====================================================
+//       // 4. UNIT SNAPSHOTS
+//       // NO STOCK CALCULATION OR UNIT CONVERSION
+//       // =====================================================
+
+//       const selectedUnit = Item_Unit || null;
+
+//       const primaryUnitSnapshot = dbItem.Primary_Unit || null;
+//       const secondaryUnitSnapshot = dbItem.Secondary_Unit || null;
+
+//       // =====================================================
+//       // 5. INSERT SALE ITEM
+//       // =====================================================
+
+//       const [saleItemResult] = await connection.execute(
+//         `INSERT INTO add_sale_items
+//     (
+//       Sale_Id,
+//       Item_Id,
+//       Quantity,
+//       Sale_Price,
+//       Amount,
+//       Primary_Unit_Snapshot,
+//       Secondary_Unit_Snapshot,
+//       Selected_Unit,
+//       created_at,
+//       updated_at
+//     )
+//     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+//         [
+//           newSaleId,
+//           Item_Id,
+//           quantity,
+//           salePrice,
+//           amount,
+//           primaryUnitSnapshot,
+//           secondaryUnitSnapshot,
+//           selectedUnit,
+//         ]
+//       );
+
+//       // =====================================================
+//       // 6. GENERATE SALE ITEMS ID
+//       // =====================================================
+
+//       const saleItemIdNum = saleItemResult.insertId;
+
+//       const newSaleItemId =
+//         "SIT" + saleItemIdNum.toString().padStart(3, "0");
+
+//       await connection.execute(
+//         `UPDATE add_sale_items
+//      SET Sale_Items_Id = ?
+//      WHERE id = ?`,
+//         [newSaleItemId, saleItemIdNum]
+//       );
+
+//       // =====================================================
+//       // 7. UNIT ID SYNCHRONIZATION
+//       // =====================================================
+
+//       await syncUnitIdsForSaleItem(connection, {
+//         saleItemRowId: saleItemIdNum,
+//         Primary_Unit_Snapshot: primaryUnitSnapshot,
+//         Secondary_Unit_Snapshot: secondaryUnitSnapshot,
+//         Selected_Unit: selectedUnit,
+//       });
+//     }
+
+//     // =========================================================
+//     // 19. COMMIT
+//     // =========================================================
+
+//     await connection.commit();
+
+//     return res.status(201).json({
+//       success: true,
+//       message: "Sale and items added successfully",
+//       saleId: newSaleId,
+//     });
+
+//   } catch (err) {
+
+//     if (connection) {
+//       await connection.rollback();
+//     }
+
+//     console.error("❌ Error adding sale:", err);
+
+//     next(err);
+
+//   } finally {
+
+//     if (connection) {
+//       connection.release();
+//     }
+//   }
+// };
+
 const addSale = async (req, res, next) => {
   let connection;
 
@@ -112,7 +1269,6 @@ const addSale = async (req, res, next) => {
     // =========================================================
 
     const cleanData = sanitizeObject(req.body);
-
     const validation = saleSchema.safeParse(cleanData);
 
     if (!validation.success) {
@@ -124,79 +1280,91 @@ const addSale = async (req, res, next) => {
     }
 
     const {
-      Sale_Mode,          // 🔹 "Credit" | "Cash" — request/controller logic only, never stored
+      Sale_Mode,
       Party_Name,
-      Billing_Name,        // 🔹 invoice snapshot field
+      Billing_Name,
       Phone_Number,
       Billing_Address,
       GSTIN,
+
       Invoice_Number,
       Invoice_Number_Prefix,
       Invoice_Number_Value,
       Invoice_Date,
+      Delivery_Date,
       State_Of_Supply,
+
+      Tax_Type,
+      Making_Charges_Percentage,
+      Making_Charges_Amount,
+      Huid_Charges_Amount,
+      Huid_Tax_Type,
+
       Transaction_Discount_Percentage,
       Transaction_Discount_Amount,
+
       Total_Amount,
       Round_Off,
-      Total_Received,
-      Balance_Due,
       splits,
-      Terms_Conditions_Id,          // nullable int — null if user typed fresh or cleared
-      Terms_Conditions_Description,
-      items,
 
+      Terms_Conditions_Id,
+      Terms_Conditions_Description,
+
+      items,
+      exchanges,
     } = validation.data;
 
-    const saleMode = Sale_Mode === "Cash" ? "Cash" : "Credit"; // default Credit if missing/unexpected
-    console.log("Sale mode:", saleMode);
+    const saleMode = Sale_Mode === "Cash" ? "Cash" : "Credit";
+
     // =========================================================
     // 2. TOTAL AMOUNT
     // =========================================================
 
     const totalAmount = Number(Total_Amount) || 0;
-    const roundOffValue = Number(Round_Off) || 0
+    const roundOffValue = Number(Round_Off) || 0;
+    const validExchanges = (exchanges || [])
+      .filter((item) => item.Item_Name?.trim())
+      .map((item) => ({
+        Item_Name: item.Item_Name.trim(),
+        Quantity: Number(item.Quantity) || 0,
+        Rate: Number(item.Rate) || 0,
+        Amount: Number(item.Amount) || 0,
+      }));
 
+    const totalExchangeAmount = validExchanges.reduce(
+      (sum, item) => sum + item.Amount,
+      0
+    );
+
+    const netPayable = Math.max(
+      0,
+      totalAmount - totalExchangeAmount
+    );
     // =========================================================
-    // 3. SALE PAYMENT SPLITS
-    //
-    // CREDIT: existing behavior — first split kept even at ₹0,
-    //         later ₹0 splits dropped, positive splits kept.
-    //
-    // CASH: sum of splits MUST equal totalAmount exactly.
-    //       Always fully paid — Total_Received/Balance_Due are
-    //       computed here, never trusted from frontend.
+    // 3. TERMS AND CONDITIONS
     // =========================================================
+
     let termsId = null;
     let termsDescription = null;
-
-
 
     if (
       Terms_Conditions_Id &&
       Terms_Conditions_Description?.trim()
     ) {
-      // Template selected and untouched
       termsId = Number(Terms_Conditions_Id);
       termsDescription = Terms_Conditions_Description.trim();
-
     } else if (Terms_Conditions_Description?.trim()) {
-      // Custom / edited description
-      // UI has already cleared the template ID/title
       termsId = null;
       termsDescription = Terms_Conditions_Description.trim();
     }
 
-    // Otherwise:
-    // termsId = null
-    // termsDescription = null
     if (termsId) {
       const [[selectedTerm]] = await connection.query(
         `SELECT id
-     FROM terms_conditions
-     WHERE id = ?
-       AND Sale_Invoice = 1
-     LIMIT 1`,
+         FROM terms_conditions
+         WHERE id = ?
+           AND Sale_Invoice = 1
+         LIMIT 1`,
         [termsId]
       );
 
@@ -210,17 +1378,17 @@ const addSale = async (req, res, next) => {
       }
     }
 
+    // =========================================================
+    // 4. PAYMENT SPLITS
+    // =========================================================
+
     let validSplits = [];
 
     if (totalAmount > 0) {
       const normalizedSplits = (splits || [])
         .filter((split) => {
-          // Must have payment type
-          if (!split.Payment_Type) {
-            return false;
-          }
+          if (!split.Payment_Type) return false;
 
-          // Bank must have selected bank account
           if (
             split.Payment_Type === "Bank" &&
             !split.Bank_Account_Id
@@ -236,18 +1404,13 @@ const addSale = async (req, res, next) => {
         }));
 
       if (saleMode === "Cash") {
-        // 🔹 Cash mode: keep every split with a real amount (no first-at-₹0 exception —
-        //    a cash sale must be exactly and fully paid, so a ₹0 placeholder split is meaningless)
-        validSplits = normalizedSplits.filter((split) => split.Amount > 0);
+        validSplits = normalizedSplits.filter(
+          (split) => split.Amount > 0
+        );
       } else {
-        // 🔹 Credit mode — unchanged existing logic
         validSplits = normalizedSplits.filter(
           (split, index) => {
-            // FIRST valid payment method: always preserve, even ₹0
-            if (index === 0) {
-              return true;
-            }
-            // Every payment after first: only preserve positive amount
+            if (index === 0) return true;
             return split.Amount > 0;
           }
         );
@@ -255,61 +1418,67 @@ const addSale = async (req, res, next) => {
     }
 
     // =========================================================
-    // 4. TOTAL RECEIVED / BALANCE DUE
-    //
-    // Backend calculates this. Don't trust Total_Received/Balance_Due
-    // coming from frontend, especially for Cash mode.
+    // 5. TOTAL RECEIVED AND BALANCE DUE
     // =========================================================
 
-    let totalReceived;
-    let balanceDue;
-
-    if (saleMode === "Cash") {
-      // 🔹 Cash sale must be fully paid — enforced here, not trusted from frontend
-      totalReceived = totalAmount;
-      balanceDue = 0;
-
-      if (totalAmount > 0) {
-        const splitsSum = validSplits.reduce(
-          (sum, split) => sum + (Number(split.Amount) || 0),
-          0
-        );
-
-        if (Math.round(splitsSum * 100) !== Math.round(totalAmount * 100)) {
-          await connection.rollback();
-          return res.status(400).json({
-            success: false,
-            message:
-              splitsSum < totalAmount
-                ? "Cash sale must be fully paid."
-                : "Payment exceeds the total amount.",
-          });
-        }
-      }
-    } else {
-      // 🔹 Credit mode — unchanged existing logic
-      totalReceived = validSplits.reduce(
-        (sum, split) => sum + (Number(split.Amount) || 0),
-        0
-      );
-      balanceDue = totalAmount - totalReceived;
-    }
-
     // =========================================================
-    // 6. PAYMENT VALIDATION
-    // =========================================================
+// 5. TOTAL RECEIVED AND BALANCE DUE
+// =========================================================
 
-    if (totalReceived > totalAmount) {
+let totalReceived;
+let balanceDue;
+
+if (saleMode === "Cash") {
+  totalReceived = netPayable;
+  balanceDue = 0;
+
+  if (netPayable > 0) {
+    const splitsSum = validSplits.reduce(
+      (sum, split) => sum + (Number(split.Amount) || 0),
+      0
+    );
+
+    if (
+      Math.round(splitsSum * 100) !==
+      Math.round(netPayable * 100)
+    ) {
       await connection.rollback();
 
       return res.status(400).json({
         success: false,
         message:
-          "Received amount should be less than or equal to Total Amount",
+          splitsSum < netPayable
+            ? "Cash sale must be fully paid."
+            : "Payment exceeds the net payable amount.",
+      });
+    }
+  }
+} else {
+  totalReceived = validSplits.reduce(
+    (sum, split) => sum + (Number(split.Amount) || 0),
+    0
+  );
+
+  balanceDue = Math.max(0, netPayable - totalReceived);
+}
+
+    // =========================================================
+    // 6. PAYMENT VALIDATION
+    // =========================================================
+
+    //if (totalReceived > totalAmount) 
+    if (totalReceived > netPayable)
+      {
+      await connection.rollback();
+
+      return res.status(400).json({
+        success: false,
+        //message:"Received amount should be less than or equal to Total Amount",
+       message: "Received amount should be less than or equal to Net Payable"
+      
       });
     }
 
-    // Only validate when an actual payment exists
     if (totalReceived > 0) {
       try {
         validateSplits(validSplits, totalReceived);
@@ -323,18 +1492,14 @@ const addSale = async (req, res, next) => {
       }
     }
 
-
-
-
     // =========================================================
-    // RESOLVE PARTY
+    // 7. RESOLVE PARTY
     // =========================================================
 
     let Party_Id;
     let resolvedPartyName;
 
     if (saleMode === "Credit") {
-      // Credit sale MUST have a party
       if (!Party_Name?.trim()) {
         await connection.rollback();
 
@@ -345,104 +1510,61 @@ const addSale = async (req, res, next) => {
       }
 
       resolvedPartyName = Party_Name.trim();
-
     } else {
-      // Cash mode:
-      // blank party -> special system "Cash Sale" party
-      // selected party -> normal party
       resolvedPartyName = Party_Name?.trim() || "Cash Sale";
     }
 
-
-    // =========================================================
-    // IS THIS THE SPECIAL CASH SALE PARTY?
-    // =========================================================
-
-    const isCashSaleParty = resolvedPartyName.toLowerCase() === "cash sale";
-
-
-    // =========================================================
-    // FIND PARTY
-    // =========================================================
+    const isCashSaleParty =
+      resolvedPartyName.toLowerCase() === "cash sale";
 
     const [partyRows] = await connection.execute(
       `SELECT *
-   FROM add_party
-   WHERE TRIM(Party_Name) = TRIM(?)
-   LIMIT 1`,
+       FROM add_party
+       WHERE TRIM(Party_Name) = TRIM(?)
+       LIMIT 1`,
       [resolvedPartyName]
     );
 
-
     // =========================================================
-    // CASE 1: PARTY DOES NOT EXIST
+    // 8. CREATE OR UPDATE PARTY
     // =========================================================
 
     if (partyRows.length === 0) {
-
-      // =======================================================
-      // A. CREATE SPECIAL "CASH SALE" PARTY
-      // =======================================================
-      //
-      // Cash Sale is only an accounting/system party.
-      //
-      // DON'T put invoice customer details into its master:
-      // - Billing_Name
-      // - Phone_Number
-      // - GSTIN
-      // - Billing_Address
-      //
-      // Those belong to add_sale.
-      // =======================================================
-
       if (isCashSaleParty) {
-
         const [partyResult] = await connection.execute(
           `INSERT INTO add_party
-       (
-         Party_Name,
-         created_at,
-         updated_at
-       )
-       VALUES (?, NOW(), NOW())`,
+           (
+             Party_Name,
+             created_at,
+             updated_at
+           )
+           VALUES (?, NOW(), NOW())`,
           [resolvedPartyName]
         );
 
         const partyIdNumber = partyResult.insertId;
 
         Party_Id =
-          "PTY" +
-          partyIdNumber.toString().padStart(3, "0");
+          "PTY" + partyIdNumber.toString().padStart(3, "0");
 
         await connection.execute(
           `UPDATE add_party
-       SET Party_Id = ?
-       WHERE id = ?`,
-          [
-            Party_Id,
-            partyIdNumber,
-          ]
+           SET Party_Id = ?
+           WHERE id = ?`,
+          [Party_Id, partyIdNumber]
         );
-
-      }
-
-      // =======================================================
-      // B. CREATE NEW NORMAL PARTY
-      // =======================================================
-
-      else {
-
+      } else {
         const [partyResult] = await connection.execute(
           `INSERT INTO add_party
-       (
-         Party_Name,
-         Billing_Name,
-         Phone_Number,
-         GSTIN,
-         created_at,
-         updated_at
-       )
-       VALUES (?, ?, ?, ?, NOW(), NOW())`,
+           (
+             Party_Name,
+             Billing_Name,
+             Phone_Number,
+             GSTIN,
+             created_at,
+             updated_at
+           )
+           VALUES (?, ?, ?, ?, NOW(), NOW())`,
           [
             resolvedPartyName,
             cleanValue(Billing_Name),
@@ -454,186 +1576,90 @@ const addSale = async (req, res, next) => {
         const partyIdNumber = partyResult.insertId;
 
         Party_Id =
-          "PTY" +
-          partyIdNumber.toString().padStart(3, "0");
+          "PTY" + partyIdNumber.toString().padStart(3, "0");
 
         await connection.execute(
           `UPDATE add_party
-       SET Party_Id = ?
-       WHERE id = ?`,
-          [
-            Party_Id,
-            partyIdNumber,
-          ]
+           SET Party_Id = ?
+           WHERE id = ?`,
+          [Party_Id, partyIdNumber]
         );
 
-
-        // =====================================================
-        // FIRST BILLING ADDRESS -> DEFAULT ADDRESS
-        // =====================================================
-
         if (Billing_Address?.trim()) {
-
           await connection.execute(
             `INSERT INTO add_party_addresses
-         (
-           Party_Id,
-           Address_Type,
-           Address_Text,
-           Is_Default,
-           created_at,
-           updated_at
-         )
-         VALUES (?, 'Billing', ?, 1, NOW(), NOW())`,
-            [
-              Party_Id,
-              Billing_Address.trim(),
-            ]
+             (
+               Party_Id,
+               Address_Type,
+               Address_Text,
+               Is_Default,
+               created_at,
+               updated_at
+             )
+             VALUES (?, 'Billing', ?, 1, NOW(), NOW())`,
+            [Party_Id, Billing_Address.trim()]
           );
         }
       }
-
-    }
-
-
-    // =========================================================
-    // CASE 2: PARTY ALREADY EXISTS
-    // =========================================================
-
-    else {
-
+    } else {
       const existingParty = partyRows[0];
-
       Party_Id = existingParty.Party_Id;
 
-
-      // =======================================================
-      // SPECIAL "CASH SALE"
-      // =======================================================
-      //
-      // DO NOTHING TO MASTER.
-      //
-      // Every invoice may belong to a different walk-in
-      // customer, so invoice details must NOT modify Cash Sale.
-      // =======================================================
-
-      if (isCashSaleParty) {
-
-        // Intentionally empty.
-        //
-        // DON'T update:
-        // add_party.Billing_Name
-        // add_party.Phone_Number
-        // add_party.GSTIN
-        // add_party_addresses
-      }
-
-
-      // =======================================================
-      // NORMAL EXISTING PARTY
-      // =======================================================
-
-      else {
-
-        // =====================================================
-        // 1. BILLING NAME
-        //
-        // Initialize master only if currently blank.
-        // =====================================================
-
+      if (!isCashSaleParty) {
         if (
           !existingParty.Billing_Name?.trim() &&
           Billing_Name?.trim()
         ) {
-
           await connection.execute(
             `UPDATE add_party
-         SET
-           Billing_Name = ?,
-           updated_at = NOW()
-         WHERE Party_Id = ?`,
-            [
-              //Billing_Name.trim(),
-              cleanValue(Billing_Name),
-              Party_Id,
-            ]
+             SET Billing_Name = ?, updated_at = NOW()
+             WHERE Party_Id = ?`,
+            [cleanValue(Billing_Name), Party_Id]
           );
         }
-
-
-        // =====================================================
-        // 2. PHONE NUMBER
-        //
-        // Initialize master only if currently blank.
-        // =====================================================
 
         if (
           !existingParty.Phone_Number?.trim() &&
           Phone_Number?.trim()
         ) {
-
           await connection.execute(
             `UPDATE add_party
-         SET
-           Phone_Number = ?,
-           updated_at = NOW()
-         WHERE Party_Id = ?`,
-            [
-              Phone_Number.trim(),
-              Party_Id,
-            ]
+             SET Phone_Number = ?, updated_at = NOW()
+             WHERE Party_Id = ?`,
+            [Phone_Number.trim(), Party_Id]
           );
         }
 
-
-        // =====================================================
-        // 3. BILLING ADDRESS
-        //
-        // Initialize only if NO billing address exists.
-        // =====================================================
-
         if (Billing_Address?.trim()) {
-
-          const [[{ addrCount }]] =
-            await connection.query(
-              `SELECT COUNT(*) AS addrCount
-           FROM add_party_addresses
-           WHERE Party_Id = ?
-             AND Address_Type = 'Billing'`,
-              [Party_Id]
-            );
+          const [[{ addrCount }]] = await connection.query(
+            `SELECT COUNT(*) AS addrCount
+             FROM add_party_addresses
+             WHERE Party_Id = ?
+               AND Address_Type = 'Billing'`,
+            [Party_Id]
+          );
 
           if (Number(addrCount) === 0) {
-
             await connection.execute(
               `INSERT INTO add_party_addresses
-           (
-             Party_Id,
-             Address_Type,
-             Address_Text,
-             Is_Default,
-             created_at,
-             updated_at
-           )
-           VALUES (?, 'Billing', ?, 1, NOW(), NOW())`,
-              [
-                Party_Id,
-                Billing_Address.trim(),
-              ]
+               (
+                 Party_Id,
+                 Address_Type,
+                 Address_Text,
+                 Is_Default,
+                 created_at,
+                 updated_at
+               )
+               VALUES (?, 'Billing', ?, 1, NOW(), NOW())`,
+              [Party_Id, Billing_Address.trim()]
             );
           }
         }
-
-        // GSTIN:
-        // readonly in Sale UI.
-        // Don't update an existing party's GSTIN from sale.
       }
     }
 
-
-
     // =========================================================
-    // 8. ACTIVE FINANCIAL YEAR
+    // 9. ACTIVE FINANCIAL YEAR
     // =========================================================
 
     const [fy] = await connection.query(
@@ -656,23 +1682,25 @@ const addSale = async (req, res, next) => {
     const activeFY = fy[0].Financial_Year;
 
     // =========================================================
-    // 9. CREATE SALE HEADER
-    //
-    // Billing_Name / Phone_Number / Billing_Address stored here
-    // as this invoice's own snapshot — independent of party master.
+    // 10. TRANSACTION DISCOUNT
     // =========================================================
+
     const transactionDiscountPercentage =
       normalizeNumber(Transaction_Discount_Percentage);
 
     const transactionDiscountAmount =
       normalizeNumber(Transaction_Discount_Amount);
+
     if (
       transactionDiscountPercentage !== null &&
       transactionDiscountPercentage > 100
     ) {
+      await connection.rollback();
+
       return res.status(400).json({
         success: false,
-        message: "Transaction discount percentage cannot be greater than 100%",
+        message:
+          "Transaction discount percentage cannot be greater than 100%",
       });
     }
 
@@ -685,214 +1713,49 @@ const addSale = async (req, res, next) => {
       transactionDiscountAmount > 0
         ? transactionDiscountAmount
         : null;
+
     // =========================================================
-    // INVOICE NUMBER + TRANSACTION PREFIX SEQUENCE
-    // =========================================================
-
-    // let invoiceNumber = String(Invoice_Number || "").trim();
-
-    // // ---------------------------------------------------------
-    // // SPECIAL CASE:
-    // // 000 / 00 / 0000 etc. means blank invoice number.
-    // // No error.
-    // // ---------------------------------------------------------
-
-    // if (/^0+$/.test(invoiceNumber)) {
-    //   invoiceNumber = "";
-    // }
-
-
-    // // ---------------------------------------------------------
-    // // Only process prefix sequence when invoice number exists
-    // // ---------------------------------------------------------
-
-    // if (invoiceNumber) {
-
-    //   // Extract trailing numeric part.
-    //   //
-    //   // SAL1000
-    //   //   prefix = SAL
-    //   //   number = 1000
-    //   //
-    //   // INV100
-    //   //   prefix = INV
-    //   //   number = 100
-    //   //
-    //   // AEPL-2627-0086
-    //   //   prefix = AEPL-2627-
-    //   //   number = 0086
-    //   //
-    //   // 1000
-    //   //   prefix = None
-    //   //   number = 1000
-
-    //   const invoiceMatch = invoiceNumber.match(/^(.*?)(\d+)$/);
-
-    //   if (!invoiceMatch) {
-    //     await connection.rollback();
-
-    //     return res.status(400).json({
-    //       success: false,
-    //       message: "Invalid invoice number.",
-    //     });
-    //   }
-
-    //   const invoicePrefix = invoiceMatch[1] || "None";
-    //   const enteredInvoiceNumber = Number(invoiceMatch[2]);
-
-    //   if (
-    //     !Number.isInteger(enteredInvoiceNumber) ||
-    //     enteredInvoiceNumber < 1
-    //   ) {
-    //     await connection.rollback();
-
-    //     return res.status(400).json({
-    //       success: false,
-    //       message: "Invoice number must contain a valid positive number.",
-    //     });
-    //   }
-
-
-    //   // -------------------------------------------------------
-    //   // Find + LOCK the prefix row.
-    //   //
-    //   // Because addSale already started a transaction at the
-    //   // beginning of this controller, FOR UPDATE keeps this
-    //   // prefix row locked until commit/rollback.
-    //   // -------------------------------------------------------
-
-    //   const [prefixRows] = await connection.execute(
-    //     `
-    //     SELECT
-    //       id,
-    //       transaction_type,
-    //       prefix_name,
-    //       last_number,
-    //       is_active
-    //     FROM transactions_prefixes
-    //     WHERE transaction_type = 'sale'
-    //       AND prefix_name = ?
-    //     LIMIT 1
-    //     FOR UPDATE
-    //     `,
-    //     [invoicePrefix]
-    //   );
-
-
-    //   // -------------------------------------------------------
-    //   // Prefix must exist.
-    //   // -------------------------------------------------------
-
-    //   if (prefixRows.length === 0) {
-    //     await connection.rollback();
-
-    //     return res.status(400).json({
-    //       success: false,
-    //       message: `Invoice prefix "${invoicePrefix}" does not exist.`,
-    //     });
-    //   }
-
-
-    //   const prefixRow = prefixRows[0];
-
-    //   const currentLastNumber =
-    //     Number(prefixRow.last_number) || 0;
-
-
-    //   // -------------------------------------------------------
-    //   // IMPORTANT:
-    //   //
-    //   // NEVER decrease last_number.
-    //   //
-    //   // Example:
-    //   //
-    //   // last_number = 1000
-    //   //
-    //   // SAL1  -> stays 1000
-    //   // SAL2  -> stays 1000
-    //   // SAL3  -> stays 1000
-    //   //
-    //   // SAL1001 -> becomes 1001
-    //   // -------------------------------------------------------
-
-    //   if (enteredInvoiceNumber > currentLastNumber) {
-
-    //     await connection.execute(
-    //       `
-    //       UPDATE transactions_prefixes
-    //       SET last_number = ?
-    //       WHERE id = ?
-    //       `,
-    //       [
-    //         enteredInvoiceNumber,
-    //         prefixRow.id,
-    //       ]
-    //     );
-    //   }
-    // }
-    // =========================================================
-    // INVOICE NUMBER + TRANSACTION PREFIX SEQUENCE
+    // 11. INVOICE NUMBER
     // =========================================================
 
     const invoicePrefix =
-      String(
-        Invoice_Number_Prefix ?? ""
-      ).trim() || "None";
+      String(Invoice_Number_Prefix ?? "").trim() || "None";
 
     const invoiceValueString =
-      String(
-        Invoice_Number_Value ?? ""
-      ).trim();
+      String(Invoice_Number_Value ?? "").trim();
 
     let invoiceNumberValue = null;
 
-    // ---------------------------------------------------------
-    // Validate numeric invoice value
-    // ---------------------------------------------------------
-
     if (invoiceValueString !== "") {
-
       if (!/^\d+$/.test(invoiceValueString)) {
         await connection.rollback();
 
         return res.status(400).json({
           success: false,
-          message:
-            "Invoice number must contain only digits.",
+          message: "Invoice number must contain only digits.",
         });
       }
 
-      invoiceNumberValue =
-        Number(invoiceValueString);
+      invoiceNumberValue = Number(invoiceValueString);
     }
 
-
-    // ---------------------------------------------------------
-    // Handle prefix sequence
-    // ---------------------------------------------------------
-
     if (invoiceNumberValue !== null) {
-
-      const [prefixRows] =
-        await connection.execute(
-          `
-      SELECT
-        id,
-        transaction_type,
-        prefix_name,
-        last_number,
-        is_active
-      FROM transactions_prefixes
-      WHERE transaction_type = 'sale'
-        AND prefix_name = ?
-      LIMIT 1
-      FOR UPDATE
-      `,
-          [invoicePrefix]
-        );
+      const [prefixRows] = await connection.execute(
+        `SELECT
+           id,
+           transaction_type,
+           prefix_name,
+           last_number,
+           is_active
+         FROM transactions_prefixes
+         WHERE transaction_type = 'sale'
+           AND prefix_name = ?
+         LIMIT 1
+         FOR UPDATE`,
+        [invoicePrefix]
+      );
 
       if (prefixRows.length === 0) {
-
         await connection.rollback();
 
         return res.status(400).json({
@@ -902,63 +1765,39 @@ const addSale = async (req, res, next) => {
         });
       }
 
-      const prefixRow =
-        prefixRows[0];
+      const prefixRow = prefixRows[0];
+      const currentLastNumber = Number(prefixRow.last_number) || 0;
 
-      const currentLastNumber =
-        Number(prefixRow.last_number) || 0;
-
-      // 0 is meaningless, so never update
-      // the sequence to 0.
-      if (
-        invoiceNumberValue >
-        currentLastNumber
-      ) {
-
+      if (invoiceNumberValue > currentLastNumber) {
         await connection.execute(
-          `
-      UPDATE transactions_prefixes
-      SET last_number = ?
-      WHERE id = ?
-      `,
-          [
-            invoiceNumberValue,
-            prefixRow.id,
-          ]
+          `UPDATE transactions_prefixes
+           SET last_number = ?
+           WHERE id = ?`,
+          [invoiceNumberValue, prefixRow.id]
         );
       }
     }
 
+    const invoiceNumber = buildLegacyInvoiceNumber(
+      invoicePrefix,
+      invoiceNumberValue
+    );
 
     // =========================================================
-    // BUILD LEGACY INVOICE NUMBER
-    // =========================================================
-
-    const invoiceNumber =
-      buildLegacyInvoiceNumber(
-        invoicePrefix,
-        invoiceNumberValue
-      );
-    // =========================================================
-    // CHECK INVOICE NUMBER UNIQUENESS
+    // 12. CHECK DUPLICATE INVOICE NUMBER
     // =========================================================
 
     if (invoiceNumber !== null) {
-
-      const [duplicateRows] =
-        await connection.execute(
-          `
-      SELECT id
-      FROM add_sale
-      WHERE Invoice_Number = ?
-      LIMIT 1
-      FOR UPDATE
-      `,
-          [invoiceNumber]
-        );
+      const [duplicateRows] = await connection.execute(
+        `SELECT id
+         FROM add_sale
+         WHERE Invoice_Number = ?
+         LIMIT 1
+         FOR UPDATE`,
+        [invoiceNumber]
+      );
 
       if (duplicateRows.length > 0) {
-
         await connection.rollback();
 
         return res.status(400).json({
@@ -968,31 +1807,51 @@ const addSale = async (req, res, next) => {
         });
       }
     }
+
+    // =========================================================
+    // 13. INSERT SALE HEADER
+    // =========================================================
+
     const [saleResult] = await connection.execute(
       `INSERT INTO add_sale
-   (
-      Party_Id,
-      Billing_Name,
-      Phone_Number,
-      Billing_Address,
-      Invoice_Number,
-      Invoice_Number_Prefix,
-      Invoice_Number_Value,
-      Invoice_Date,
-      Financial_Year,
-      State_Of_Supply,
-      Transaction_Discount_Percentage,
-      Transaction_Discount_Amount,
-      Total_Amount,
-      Round_Off,
-      Total_Received,
-      Balance_Due,
-      Terms_Conditions_Id,
-      Terms_Conditions_Description,
-      created_at,
-      updated_at
-   )
-   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+       (
+         Party_Id,
+         Billing_Name,
+         Phone_Number,
+         Billing_Address,
+
+         Invoice_Number,
+         Invoice_Number_Prefix,
+         Invoice_Number_Value,
+         Invoice_Date,
+         Delivery_Date,
+         Financial_Year,
+         State_Of_Supply,
+
+         Tax_Type,
+         Making_Charges_Percentage,
+         Making_Charges_Amount,
+         Huid_Charges_Amount,
+         Huid_Tax_Type,
+
+         Transaction_Discount_Percentage,
+         Transaction_Discount_Amount,
+
+         Total_Amount,
+         Round_Off,
+         Total_Received,
+         Balance_Due,
+
+         Terms_Conditions_Id,
+         Terms_Conditions_Description,
+
+         created_at,
+         updated_at
+       )
+       VALUES (
+         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW()
+       )`,
       [
         Party_Id,
         cleanValue(Billing_Name),
@@ -1002,16 +1861,25 @@ const addSale = async (req, res, next) => {
         invoiceNumber,
         invoicePrefix,
         invoiceNumberValue,
-
         Invoice_Date,
+        Delivery_Date || null,
         activeFY,
         cleanValue(State_Of_Supply),
+
+        cleanValue(Tax_Type) || "None",
+        normalizeNumber(Making_Charges_Percentage),
+        normalizeNumber(Making_Charges_Amount) ?? 0,
+        normalizeNumber(Huid_Charges_Amount) ?? 0,
+        cleanValue(Huid_Tax_Type) || "None",
+
         cleanTransactionDiscountPercentage,
         cleanTransactionDiscountAmount,
+
         totalAmount,
         roundOffValue,
         totalReceived,
         balanceDue,
+
         termsId,
         termsDescription,
       ]
@@ -1030,17 +1898,48 @@ const addSale = async (req, res, next) => {
     );
 
     // =========================================================
-    // 10. PAYMENT SPLITS
-    //
-    // Use validSplits, NOT original splits, for BOTH modes.
-    // Cash mode: validSplits sums exactly to totalAmount (enforced above),
-    // so payment_splits/bank_transactions/cash_transactions stay
-    // consistent with add_sale.Total_Received.
+// 14. INSERT SALE EXCHANGES
+// =========================================================
+
+for (const exchange of validExchanges) {
+  if (
+    exchange.Quantity <= 0 ||
+    exchange.Rate < 0 ||
+    exchange.Amount < 0
+  ) {
+    await connection.rollback();
+
+    return res.status(400).json({
+      success: false,
+      message: `Invalid exchange details for ${exchange.Item_Name}.`,
+    });
+  }
+
+  await connection.execute(
+    `INSERT INTO add_sale_exchanges
+    (
+      Sale_Id,
+      Item_Name,
+      Quantity,
+      Rate,
+      Amount,
+      created_at,
+      updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, NOW(), NOW())`,
+    [
+      newSaleId,
+      exchange.Item_Name,
+      exchange.Quantity,
+      exchange.Rate,
+      exchange.Amount,
+    ]
+  );
+}
+
     // =========================================================
-    // console.log("🔍 BEFORE INSERT PAYMENT SPLITS");
-    // console.log("saleIdNumber:", saleIdNumber);
-    // console.log("newSaleId:", newSaleId);
-    // console.log("validSplits:", JSON.stringify(validSplits, null, 2));
+    // 15. PAYMENT SPLITS
+    // =========================================================
 
     if (validSplits.length > 0) {
       await insertPaymentSplits({
@@ -1054,7 +1953,7 @@ const addSale = async (req, res, next) => {
     }
 
     // =========================================================
-    // 11. PARTY LEDGER
+    // 16. PARTY LEDGER
     // =========================================================
 
     await recordPartyLedger({
@@ -1062,324 +1961,226 @@ const addSale = async (req, res, next) => {
       partyId: Party_Id,
       txnType: "Sale",
       referenceId: saleIdNumber,
-      amount: totalAmount,
+      //amount: totalAmount,
+      amount: netPayable,
       txnDate: Invoice_Date,
-      //docNumber: Invoice_Number,
       docNumber: invoiceNumber,
       balanceDue,
     });
 
     // =========================================================
-    // 12. ITEMS — unchanged
-    // =========================================================
-
-    // =========================================================
-    // 12. ITEMS — with unit resolution + snapshot logic
+    // 17. INSERT SALE ITEMS
+    // NO STOCK OR ITEM LEDGER OPERATIONS
     // =========================================================
 
     for (const item of items || []) {
-
       if (!item.Item_Name?.trim()) {
         if ((normalizeNumber(item.Amount) ?? 0) > 0) {
           await connection.rollback();
+
           return res.status(400).json({
             success: false,
             message: "Please enter an item name for the row.",
           });
         }
+
         continue;
       }
 
       const {
+        Item_Id: submittedItemId,
         Item_Name,
         Item_HSN,
-        Item_Category,
+        //Item_Category,
         Quantity,
-        Free_Quantity,
         Item_Unit,
-        MRP,
-        Discount_On_MRP_For_Sale_Percentage,
-
+        //MRP,
+        //Discount_On_MRP_For_Sale_Percentage,
         Sale_Price,
-        Discount_On_Sale_Price,
-        Discount_Type_On_Sale_Price,
-        Tax_Type,
-        Tax_Amount,
+        //Discount_On_Sale_Price,
+        //Discount_Type_On_Sale_Price,
+        //Tax_Type: Item_Tax_Type,
+        //Tax_Amount,
         Amount,
       } = item;
-      const cleanFreeQuantity = Number(Free_Quantity) > 0 ? Number(Free_Quantity) : null;
-      // UI calls the selected billing unit "Item_Unit"; backend calls it Selected_Unit
-      const Selected_Unit = Item_Unit || null;
 
-      const [itemRows] = await connection.execute(
-        `SELECT * FROM add_item WHERE TRIM(Item_Name) = TRIM(?) LIMIT 1`,
-        [Item_Name]
-      );
+      const quantity = normalizeNumber(Quantity) ?? 0;
+      //const mrp = normalizeNumber(MRP) ?? 0;
+      //const discountOnMrp =normalizeNumber(Discount_On_MRP_For_Sale_Percentage) ?? 0;
+      const salePrice = normalizeNumber(Sale_Price) ?? 0;
+      //const discountOnSalePrice =normalizeNumber(Discount_On_Sale_Price) ?? 0;
+      //const taxAmount = normalizeNumber(Tax_Amount) ?? 0;
+      const amount = normalizeNumber(Amount) ?? 0;
 
-      let Item_Id;
-      let stockDelta;
-      let snapshot = { Primary_Unit_Snapshot: null, Secondary_Unit_Snapshot: null };
-      let resolvedSelectedUnit = null;
+      if (quantity <= 0) {
+        await connection.rollback();
+
+        return res.status(400).json({
+          success: false,
+          message: `Invalid quantity for ${Item_Name}.`,
+        });
+      }
+
+      // -------------------------------------------------------
+      // FIND EXISTING ITEM
+      // -------------------------------------------------------
+
+      let itemRows = [];
+
+      if (submittedItemId?.trim()) {
+        [itemRows] = await connection.execute(
+          `SELECT id, Item_Id
+           FROM add_item
+           WHERE Item_Id = ?
+           LIMIT 1`,
+          [submittedItemId.trim()]
+        );
+      }
 
       if (itemRows.length === 0) {
-        // =========================================================
-        // CASE 1 — BRAND-NEW ITEM CREATED FROM SALE
-        //
-        // The selected transaction unit becomes the item's first Primary_Unit.
-        // If Item_Unit is blank/NONE, everything stays NULL and raw quantity is used.
-        // =========================================================
+        [itemRows] = await connection.execute(
+          `SELECT id, Item_Id
+           FROM add_item
+           WHERE TRIM(Item_Name) = TRIM(?)
+           LIMIT 1`,
+          [Item_Name.trim()]
+        );
+      }
 
-        const selectedUnit = Item_Unit || null;
-        const primaryUnit = selectedUnit;
+      let Item_Id;
 
+      // -------------------------------------------------------
+      // CREATE ITEM MASTER IF NOT FOUND
+      // -------------------------------------------------------
+
+      if (itemRows.length === 0) {
         const [itemResult] = await connection.execute(
-          `
-  INSERT INTO add_item
-  (
-    Item_Name,
-    Item_HSN,
-    Item_Unit,
-    Item_Category,
-
-    Primary_Unit,
-    Secondary_Unit,
-    Conversion_Rate,
-
-    Sale_Price,
-
-    Stock_Quantity,
-
-    created_at,
-    updated_at
-  )
-  VALUES
-  (
-    ?, ?, ?, ?,
-    ?, ?, ?,
-    ?,
-    ?,
-    NOW(), NOW()
-  )
-  `,
+          `INSERT INTO add_item
+           (
+             Item_Name,
+             Item_HSN,
+             Item_Category,
+             Sale_Price,
+             created_at,
+             updated_at
+           )
+           VALUES (?, ?, ?, ?, NOW(), NOW())`,
           [
             Item_Name.trim(),
             cleanValue(Item_HSN),
-
-            // Legacy field
-            Item_Unit || "",
-
-            Item_Category || "",
-
-            // Unit system
-            primaryUnit,
             null,
-            null,
-
-            // ✅ Save latest sale price
-            normalizeNumber(Sale_Price) ?? null,
-
-            // Sale decreases stock
-            //-(normalizeNumber(Quantity) ?? 0),
-            -(
-              (normalizeNumber(Quantity) ?? 0) +
-              (cleanFreeQuantity ?? 0)
-            )
+            //cleanValue(Item_Category) || "",
+            salePrice,
           ]
         );
 
         const itemIdNum = itemResult.insertId;
+
         Item_Id = "ITM" + itemIdNum.toString().padStart(3, "0");
 
         await connection.execute(
-          `UPDATE add_item SET Item_Id = ? WHERE id = ?`,
+          `UPDATE add_item
+           SET Item_Id = ?
+           WHERE id = ?`,
           [Item_Id, itemIdNum]
         );
-
-        // Stock already applied above — don't add again below
-        //stockDelta = normalizeNumber(Quantity) ?? 0;
-        stockDelta =
-          (normalizeNumber(Quantity) ?? 0) +
-          (cleanFreeQuantity ?? 0);
-        snapshot = {
-          Primary_Unit_Snapshot: primaryUnit,
-          Secondary_Unit_Snapshot: null,
-        };
-
-        resolvedSelectedUnit = selectedUnit;
-
       } else {
-        // =========================================================
-        // CASE 2 — EXISTING ITEM
-        //
-        // Never accept Primary_Unit/Secondary_Unit/Conversion_Rate from
-        // the frontend — always resolve from the current add_item row,
-        // exactly like addPurchase.
-        // =========================================================
-
         Item_Id = itemRows[0].Item_Id;
 
-        let dbItemRow = itemRows[0];
-        if (
-          !dbItemRow.Primary_Unit &&
-          Selected_Unit
-        ) {
-          await connection.execute(
-            `
-    UPDATE add_item
-    SET
-      Primary_Unit = ?,
-      Item_Unit = ?,
-      updated_at = NOW()
-    WHERE Item_Id = ?
-    `,
-            [
-              Selected_Unit,
-              Selected_Unit,
-              Item_Id,
-            ]
-          );
-
-          dbItemRow = {
-            ...dbItemRow,
-            Primary_Unit: Selected_Unit,
-            Item_Unit: Selected_Unit,
-          };
-        }
-
-        try {
-          const result = resolveUnitAndStockDelta({
-            dbItemRow,
-            Selected_Unit,
-            // Quantity,
-            Quantity:
-              (normalizeNumber(Quantity) ?? 0) +
-              (cleanFreeQuantity ?? 0),
-          });
-
-          stockDelta = result.stockDelta;
-          snapshot = result.snapshot;
-          resolvedSelectedUnit = result.resolvedSelectedUnit;
-        } catch (unitErr) {
+        if (!Item_Id) {
           await connection.rollback();
-          return res.status(400).json({ success: false, message: unitErr.message });
+
+          return res.status(400).json({
+            success: false,
+            message: `Existing item has no Item ID: ${Item_Name}.`,
+          });
         }
 
-        // Sale DECREASES stock — the only difference from addPurchase's "+"
-
+        // Update descriptive item master fields only.
         await connection.execute(
-          `
-  UPDATE add_item
-  SET
-    Stock_Quantity = Stock_Quantity - ?,
-    Item_HSN = ?,
-    Item_Category = ?,
-
-    -- ✅ Keep latest sale price in item master
-    Sale_Price = ?,
-
-    updated_at = NOW()
-  WHERE Item_Id = ?
-  `,
+          `UPDATE add_item
+           SET
+             Item_HSN = ?,
+             Item_Category = ?,
+             Sale_Price = ?,
+             updated_at = NOW()
+           WHERE Item_Id = ?`,
           [
-            stockDelta,
-
-            cleanValue(Item_HSN) || dbItemRow.Item_HSN,
-
-            Item_Category || "",
-
-            // ✅ Latest sale price
-            normalizeNumber(Sale_Price) ?? null,
-
+            cleanValue(Item_HSN),
+            null,
+            //cleanValue(Item_Category),
+            salePrice,
             Item_Id,
           ]
         );
       }
 
-      const safeTaxType = Tax_Type || "None";
+      // -------------------------------------------------------
+      // INSERT SALE ITEM
+      // Preserve each item's own MRP, discounts and tax values.
+      // -------------------------------------------------------
+
+      const selectedUnit = Item_Unit || null;
 
       const [saleItemResult] = await connection.execute(
         `INSERT INTO add_sale_items
-     (Sale_Id, Item_Id, Quantity,Free_Quantity, MRP,Discount_On_MRP_For_Sale_Percentage ,Sale_Price,
-      Discount_On_Sale_Price, Discount_Type_On_Sale_Price,
-      Tax_Type, Tax_Amount, Amount,
-      Primary_Unit_Snapshot, Secondary_Unit_Snapshot, Selected_Unit,
-      created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?,?,?,?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+  (
+    Sale_Id,
+    Item_Id,
+    Quantity,
+    Sale_Price,
+    Amount,
+    Selected_Unit,
+    created_at,
+    updated_at
+  )
+  VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())`,
         [
           newSaleId,
           Item_Id,
-          normalizeNumber(Quantity) ?? 0,
-          cleanFreeQuantity,
-          //normalizeNumber(Free_Quantity) ?? null,
-          normalizeNumber(MRP) || null,
-          normalizeNumber(Discount_On_MRP_For_Sale_Percentage) || null,
-          normalizeNumber(Sale_Price) ?? 0,
-          cleanDiscount(Discount_On_Sale_Price),
-          cleanValue(Discount_Type_On_Sale_Price),
-          cleanValue(safeTaxType),
-          normalizeNumber(Tax_Amount) ?? 0,
-          normalizeNumber(Amount) ?? 0,
-          snapshot.Primary_Unit_Snapshot,
-          snapshot.Secondary_Unit_Snapshot,
-          resolvedSelectedUnit,
+          quantity,
+          salePrice,
+          amount,
+          selectedUnit,
         ]
       );
 
       const saleItemIdNum = saleItemResult.insertId;
-      const newSaleItemId = "SIT" + saleItemIdNum.toString().padStart(3, "0");
+
+      const newSaleItemId =
+        "SIT" + saleItemIdNum.toString().padStart(3, "0");
 
       await connection.execute(
-        `UPDATE add_sale_items SET Sale_Items_Id = ? WHERE id = ?`,
+        `UPDATE add_sale_items
+   SET Sale_Items_Id = ?
+   WHERE id = ?`,
         [newSaleItemId, saleItemIdNum]
-      );
-      await connection.execute(
-        `
-  UPDATE add_item
-  SET
-    Item_Unit = ?,
-    Primary_Unit = ?,
-    Secondary_Unit = ?
-  WHERE Item_Id = ?
-  `,
-        [
-          resolvedSelectedUnit || null,
-          snapshot.Primary_Unit_Snapshot || null,
-          snapshot.Secondary_Unit_Snapshot || null,
-          Item_Id,
-        ]
-      );
-      await syncUnitIdsForItem(
-        connection,
-        Item_Id
       );
 
       await syncUnitIdsForSaleItem(connection, {
         saleItemRowId: saleItemIdNum,
-        Primary_Unit_Snapshot: snapshot.Primary_Unit_Snapshot,
-        Secondary_Unit_Snapshot: snapshot.Secondary_Unit_Snapshot,
-        Selected_Unit: resolvedSelectedUnit,
+        Selected_Unit: selectedUnit,
       });
-      await recordItemLedger({
-        connection,
-        itemId: Item_Id,
-        txnType: "Sale",
-        referenceId: saleItemIdNum,
-        billId: newSaleId,
-        //billNumber: Invoice_Number,
-        billNumber: invoiceNumber,
-        partyName: Party_Name,
-        quantity: normalizeNumber(Quantity) ?? 0,
-        freeQuantity: cleanFreeQuantity,   // user-entered: e.g. 500
-        //freeQuantity: normalizeNumber(Free_Quantity) ?? null,
-        selectedUnit: resolvedSelectedUnit,               // 🔹 e.g. "Gm"
-        baseQty: stockDelta,                         // 🔹 normalized: e.g. 0.5
-        rate: normalizeNumber(Sale_Price) ?? null,
-        txnDate: Invoice_Date,
-      });
+
+await recordItemLedger({
+  connection,
+  itemId: Item_Id,
+  txnType: "Sale",
+  referenceId: saleItemIdNum,
+  billId: newSaleId,
+  billNumber: invoiceNumber,
+  partyName: resolvedPartyName,
+  quantity,
+   selectedUnit: selectedUnit,
+    rate: salePrice,
+  txnDate: Invoice_Date,
+});
+
+
     }
 
     // =========================================================
-    // 19. COMMIT
+    // 18. COMMIT
     // =========================================================
 
     await connection.commit();
@@ -1391,17 +2192,15 @@ const addSale = async (req, res, next) => {
     });
 
   } catch (err) {
-
     if (connection) {
       await connection.rollback();
     }
 
-    console.error("❌ Error adding sale:", err);
+    console.error("Error adding sale:", err);
 
     next(err);
 
   } finally {
-
     if (connection) {
       connection.release();
     }
@@ -1588,7 +2387,7 @@ const getAllSales = async (req, res, next) => {
       //   `${toDate} 23:59:59`
       // );
 
-         filterParams.push(
+      filterParams.push(
         fromDate,
         toDate
       );
@@ -1597,7 +2396,7 @@ const getAllSales = async (req, res, next) => {
       filterClauses.push(`
         DATE(s.Invoice_Date) >= ?
       `);
-       filterParams.push(fromDate);
+      filterParams.push(fromDate);
 
 
       // filterParams.push(
@@ -1608,7 +2407,7 @@ const getAllSales = async (req, res, next) => {
       filterClauses.push(`
         DATE(s.Invoice_Date) <= ?
       `);
-         filterParams.push(toDate);
+      filterParams.push(toDate);
 
       // filterParams.push(
       //   `${toDate} 23:59:59`
@@ -2068,493 +2867,768 @@ const exportAllSalesReportToExcel = async (req, res, next) => {
   }
 };
 
-//     (
-//   SELECT pa.Address_Text
-//   FROM add_party_addresses pa
-//   WHERE pa.Party_Id = s.Party_Id
-//     AND pa.Address_Type = 'Billing'
-//     AND pa.Is_Default = 1
-// ) AS Billing_Address,
+
+
+// const getSingleSale = async (req, res, next) => {
+//   let connection;
+
+//   try {
+//     connection = await db.getConnection();
+
+//     const { Sale_Id: saleId } = req.params;
+
+//     if (!saleId) {
+//       return res.status(400).json({
+//         success: false,
+//         message: "Sale ID is required.",
+//       });
+//     }
+
+//     const salesTable = "add_sale";
+//     const saleItemTable = "add_sale_items";
+//     const itemTable = "add_item";
+
+//     // =========================================
+//     // FETCH SALE HEADER
+//     // =========================================
+
+//     const [saleData] = await connection.query(
+//       `
+//       SELECT
+//         s.id,
+//         s.Sale_Id,
+       
+//         s.Party_Id,
+
+//         s.Phone_Number,
+//         s.Billing_Name,
+//         s.Billing_Address,
+        
+
+//         s.Invoice_Number,
+//         s.Invoice_Number_Prefix,
+//         s.Invoice_Number_Value,
+//         s.Invoice_Date,
+//         s.Delivery_Date,
+
+//         s.State_Of_Supply,
+//          s.Huid_Charges_Amount,
+//         s.Huid_Tax_Type,
+
+//         s.Tax_Type,
+        
+
+//         s.Making_Charges_Percentage,
+//         s.Making_Charges_Amount,
+
+       
+//         s.Transaction_Discount_Percentage,
+//         s.Transaction_Discount_Amount,
+
+//         s.Total_Amount,
+//         s.Round_Off,
+//         s.Total_Received,
+//         s.Balance_Due,
+
+//         s.Terms_Conditions_Id,
+//         s.Terms_Conditions_Description,
+
+//         p.Party_Name,
+//         p.State,
+//         p.Phone_Number AS Party_Phone_Number,
+
+//         COALESCE(
+//           NULLIF(s.Billing_Address, ''),
+//           (
+//             SELECT pa.Address_Text
+//             FROM add_party_addresses pa
+//             WHERE pa.Party_Id = s.Party_Id
+//               AND pa.Address_Type = 'Billing'
+//               AND pa.Is_Default = 1
+//             ORDER BY pa.id ASC
+//             LIMIT 1
+//           )
+//         ) AS Billing_Address,
+
+//         tc.Title AS Terms_Conditions_Title
+
+//       FROM ${salesTable} s
+
+//       LEFT JOIN add_party p
+//         ON s.Party_Id = p.Party_Id
+
+//       LEFT JOIN terms_conditions tc
+//         ON s.Terms_Conditions_Id = tc.id
+
+//       WHERE s.Sale_Id = ?
+//       `,
+//       [saleId]
+//     );
+
+//     if (!saleData.length) {
+//       return res.status(404).json({
+//         success: false,
+//         message: "Sale not found.",
+//       });
+//     }
+
+//     const saleHeader = saleData[0];
+
+//     // =========================================
+//     // FETCH SALE ITEMS
+//     // =========================================
+//     //i.Item_Purity,
+//     const [items] = await connection.query(
+//       `
+//       SELECT
+//         si.Sale_Items_Id,
+//         si.Item_Id,
+
+//         i.Item_Name,
+//         i.Item_HSN,
+//         i.Item_Category,
+       
+//         i.Item_Type,
+
+//         iu.Unit_Shorthand AS Item_Unit,
+//         cpu.Unit_Shorthand AS Current_Primary_Unit,
+//         csu.Unit_Shorthand AS Current_Secondary_Unit,
+
+//         i.Conversion_Rate,
+
+//         si.Quantity,
+//         si.Sale_Price,
+//         si.Amount,
+
+//         pu1.Unit_Shorthand AS Primary_Unit_Snapshot,
+//         pu2.Unit_Shorthand AS Secondary_Unit_Snapshot,
+//         pu3.Unit_Shorthand AS Selected_Unit,
+
+//         si.created_at
+
+//       FROM ${saleItemTable} si
+
+//       LEFT JOIN ${itemTable} i
+//         ON si.Item_Id = i.Item_Id
+
+//       LEFT JOIN units pu1
+//         ON pu1.id = si.Primary_Unit_Snapshot_Id
+
+//       LEFT JOIN units pu2
+//         ON pu2.id = si.Secondary_Unit_Snapshot_Id
+
+//       LEFT JOIN units pu3
+//         ON pu3.id = si.Selected_Unit_Id
+
+//       LEFT JOIN units cpu
+//         ON i.Primary_Unit_Id = cpu.id
+
+//       LEFT JOIN units csu
+//         ON i.Secondary_Unit_Id = csu.id
+
+//       LEFT JOIN units iu
+//         ON i.Item_Unit_Id = iu.id
+
+//       WHERE si.Sale_Id = ?
+
+//       ORDER BY si.created_at DESC
+//       `,
+//       [saleId]
+//     );
+
+//     // =========================================
+//     // FETCH ALL UNITS
+//     // =========================================
+
+//     const [allUnits] = await connection.query(
+//       `
+//       SELECT
+//         Unit_Shorthand,
+//         Unit_Name
+//       FROM units
+//       ORDER BY Unit_Name ASC
+//       `
+//     );
+
+//     // =========================================
+//     // FORMAT ITEMS
+//     // =========================================
+
+//     const formattedItems = items.map((it) => {
+//       const oldPrimary = it.Primary_Unit_Snapshot || null;
+//       const oldSecondary = it.Secondary_Unit_Snapshot || null;
+//       const oldSelected = it.Selected_Unit || null;
+
+//       const currentPrimary = it.Current_Primary_Unit || null;
+//       const currentSecondary = it.Current_Secondary_Unit || null;
+
+//       const oldUsedSecondary =
+//         oldSecondary && oldSelected === oldSecondary;
+
+//       let unitCodes = [];
+
+//       if (oldUsedSecondary) {
+//         unitCodes = [oldPrimary, oldSecondary].filter(Boolean);
+//       } else {
+//         unitCodes = [currentPrimary, currentSecondary].filter(Boolean);
+//       }
+
+//       unitCodes = [...new Set(unitCodes)];
+
+//       const availableUnits = unitCodes.map((unitCode) => {
+//         const masterUnit = allUnits.find(
+//           (unit) => unit.Unit_Shorthand === unitCode
+//         );
+
+//         return {
+//           Unit_Shorthand: unitCode,
+//           Unit_Name: masterUnit?.Unit_Name || unitCode,
+//         };
+//       });
+
+//       return {
+//         Sale_Items_Id: it.Sale_Items_Id,
+
+//         Item_Id: it.Item_Id,
+//         Item_Name: it.Item_Name,
+//         Item_HSN: it.Item_HSN,
+//         Item_Category: it.Item_Category,
+//         Item_Purity: it.Item_Purity,
+//         Item_Type: it.Item_Type,
+
+//         Item_Unit: it.Item_Unit,
+
+//         Quantity: it.Quantity,
+
+//         Primary_Unit: it.Primary_Unit_Snapshot,
+//         Secondary_Unit: it.Secondary_Unit_Snapshot,
+//         Selected_Unit: it.Selected_Unit,
+
+//         Conversion_Rate:
+//           it.Conversion_Rate !== null
+//             ? Number(it.Conversion_Rate)
+//             : 0,
+
+//         Available_Units: availableUnits,
+
+//         Sale_Price: it.Sale_Price,
+//         Amount: it.Amount,
+
+//         created_at: it.created_at,
+//       };
+//     });
+
+//     // =========================================
+//     // FETCH PAYMENT SPLITS
+//     // =========================================
+
+//     const [splits] = await connection.query(
+//       `
+//       SELECT
+//         ps.*,
+//         ba.Account_Display_Name
+
+//       FROM payment_splits ps
+
+//       LEFT JOIN bank_accounts ba
+//         ON ba.id = ps.Bank_Account_Id
+
+//       WHERE ps.Source_Type = 'Sale'
+//         AND ps.Source_Id = ?
+
+//       ORDER BY ps.id ASC
+//       `,
+//       [saleHeader.id]
+//     );
+
+//     const splitLabels = splits.map((s) =>
+//       s.Payment_Type === "Bank"
+//         ? s.Account_Display_Name
+//         : s.Payment_Type
+//     );
+
+//     const counts = {};
+
+//     splitLabels.forEach((label) => {
+//       counts[label] = (counts[label] || 0) + 1;
+//     });
+
+//     const Payment_Type_Display = Object.entries(counts)
+//       .map(([label, count]) =>
+//         count > 1 ? `${label} (x${count})` : label
+//       )
+//       .join(" + ");
+
+//     // =========================================
+//     // RESPONSE
+//     // =========================================
+
+//     return res.status(200).json({
+//       success: true,
+
+//       invoicePartyDetails: {
+//         Sale_Id: saleHeader.Sale_Id,
+//         Sale_Mode: saleHeader.Sale_Mode,
+
+//         Party_Name: saleHeader.Party_Name,
+//         Billing_Name: saleHeader.Billing_Name,
+//         Phone_Number:
+//           saleHeader.Phone_Number ||
+//           saleHeader.Party_Phone_Number ||
+//           "",
+
+//         Billing_Address: saleHeader.Billing_Address,
+
+//         addresses: saleHeader.Billing_Address
+//           ? [
+//             {
+//               Address_Type: "Billing",
+//               Address_Text: saleHeader.Billing_Address,
+//               Is_Default: true,
+//             },
+//           ]
+//           : [],
+
+//         GSTIN: saleHeader.GSTIN,
+
+//         State_Of_Supply: saleHeader.State_Of_Supply,
+//         State: saleHeader.State,
+
+//         Payment_Type_Display,
+
+//         Invoice_Number: saleHeader.Invoice_Number,
+//         Invoice_Number_Prefix: saleHeader.Invoice_Number_Prefix,
+//         Invoice_Number_Value: saleHeader.Invoice_Number_Value,
+
+//         Invoice_Date: saleHeader.Invoice_Date,
+//         Delivery_Date: saleHeader.Delivery_Date,
+
+//         // Overall tax
+//         Tax_Type: saleHeader.Tax_Type,
+//         // Tax_Rate: saleHeader.Tax_Rate,
+//         // Tax_Amount: saleHeader.Tax_Amount,
+
+//         // Making charges
+//         Making_Charges_Percentage:
+//           saleHeader.Making_Charges_Percentage,
+//         Making_Charges_Amount:
+//           saleHeader.Making_Charges_Amount,
+
+//         // HUID charges
+//         Huid_Charges_Amount: saleHeader.Huid_Charges_Amount,
+//         Huid_Tax_Type: saleHeader.Huid_Tax_Type,
+
+//         // Transaction discount
+//         Transaction_Discount_Percentage:
+//           saleHeader.Transaction_Discount_Percentage,
+//         Transaction_Discount_Amount:
+//           saleHeader.Transaction_Discount_Amount,
+
+//         // Totals
+//         Total_Amount: saleHeader.Total_Amount,
+//         Round_Off: saleHeader.Round_Off,
+//         Total_Received: saleHeader.Total_Received,
+//         Balance_Due: saleHeader.Balance_Due,
+
+//         Terms_Conditions_Id: saleHeader.Terms_Conditions_Id,
+//         Terms_Conditions_Description:
+//           saleHeader.Terms_Conditions_Description,
+//       },
+
+//       splits: splits.map((split) => ({
+//         Id: split.id,
+//         Payment_Type: split.Payment_Type,
+//         Bank_Account_Id: split.Bank_Account_Id,
+//         Account_Display_Name: split.Account_Display_Name,
+//         Reference_Number: split.Reference_Number,
+//         Amount: split.Amount,
+//       })),
+
+//       items: formattedItems,
+//     });
+//   } catch (err) {
+//     console.error("Error getting single sale:", err);
+//     next(err);
+//   } finally {
+//     if (connection) connection.release();
+//   }
+// };
+
 const getSingleSale = async (req, res, next) => {
   let connection;
+
   try {
     connection = await db.getConnection();
+
     const { Sale_Id: saleId } = req.params;
-    //console.log("🔍 Params =>", { saleId });
 
     if (!saleId) {
-      return res.status(400).json({ success: false, message: "Sale ID is required." });
+      return res.status(400).json({
+        success: false,
+        message: "Sale ID is required.",
+      });
     }
-    //  p.Party_Name,
-    //      p.GSTIN,
-    //    (
-    //   SELECT pa.Address_Text
-    //   FROM add_party_addresses pa
-    //   WHERE pa.Party_Id = s.Party_Id
-    //     AND pa.Address_Type = 'Billing'
-    //   ORDER BY pa.Is_Default DESC, pa.id ASC
-    //   LIMIT 1
-    // ) AS Billing_Address,
-    const isSaleForItemSale = saleId.startsWith("SAL");
-    // const salesTable    = isSaleForItemSale ? "add_new_sale"       : "add_sale";
-    // const saleItemTable = isSaleForItemSale ? "add_new_sale_items" : "add_sale_items";
-    // const itemTable     = isSaleForItemSale ? "add_item_sale"      : "add_item";
 
-    const salesTable = isSaleForItemSale ? "add_sale" : "add_sale";
-    const saleItemTable = isSaleForItemSale ? "add_sale_items" : "add_sale_items";
-    const itemTable = isSaleForItemSale ? "add_item" : "add_item";
+    // =========================================
+    // TABLE NAMES
+    // =========================================
+
+    const salesTable = "add_sale";
+    const saleItemTable = "add_sale_items";
+    const itemTable = "add_item";
+    const exchangeTable = "add_sale_exchanges";
+
+    // =========================================
+    // FETCH SALE HEADER
+    // =========================================
 
     const [saleData] = await connection.query(
-      `SELECT
-     s.id,
-     s.Sale_Id,
-     s.Phone_Number,
-     s.Billing_Name,
-     s.Billing_Address,
-     s.Invoice_Number,
-     s.Invoice_Number_Prefix,
-     s.Invoice_Number_Value,
-     s.Invoice_Date,
-     s.State_Of_Supply,
-     s.Total_Amount,
-     s.Round_Off,
-     s.Total_Received,
-     s.Balance_Due,
-     s.Party_Id,
+      `
+      SELECT
+        s.id,
+        s.Sale_Id,
+        
+        s.Party_Id,
 
-     -- Terms saved on this invoice
-     s.Terms_Conditions_Id,
-     s.Terms_Conditions_Description,
-     s.Transaction_Discount_Percentage,
+        s.Phone_Number,
+        s.Billing_Name,
+        s.Billing_Address,
+        
+
+        s.Invoice_Number,
+        s.Invoice_Number_Prefix,
+        s.Invoice_Number_Value,
+        s.Invoice_Date,
+        s.Delivery_Date,
+
+        s.State_Of_Supply,
+
+        s.Huid_Charges_Amount,
+        s.Huid_Tax_Type,
+
+        s.Tax_Type,
+
+        s.Making_Charges_Percentage,
+        s.Making_Charges_Amount,
+
+        s.Transaction_Discount_Percentage,
         s.Transaction_Discount_Amount,
 
-     -- Party master   p.Phone_Number
-         p.Party_Name,
-    p.GSTIN,
-    p.State,
-    p.Phone_Number AS Party_Phone_Number,
-  
-    
-     COALESCE(
-       NULLIF(s.Billing_Address, ''),
-       (
-         SELECT pa.Address_Text
-         FROM add_party_addresses pa
-         WHERE pa.Party_Id = s.Party_Id
-           AND pa.Address_Type = 'Billing'
-           AND pa.Is_Default = 1
-         ORDER BY pa.id ASC
-         LIMIT 1
-       )
-     ) AS Billing_Address,
+        s.Total_Amount,
+        s.Round_Off,
+        s.Total_Received,
+        s.Balance_Due,
 
-     -- Title only exists when this invoice is linked
-     -- to a master Terms & Conditions template
-     tc.Title AS Terms_Conditions_Title
+        s.Terms_Conditions_Id,
+        s.Terms_Conditions_Description,
 
-   FROM ${salesTable} s
+        p.Party_Name,
+        p.State,
+        p.Phone_Number AS Party_Phone_Number,
 
-   LEFT JOIN add_party p
-     ON s.Party_Id = p.Party_Id
+        COALESCE(
+          NULLIF(s.Billing_Address, ''),
+          (
+            SELECT pa.Address_Text
+            FROM add_party_addresses pa
+            WHERE pa.Party_Id = s.Party_Id
+              AND pa.Address_Type = 'Billing'
+              AND pa.Is_Default = 1
+            ORDER BY pa.id ASC
+            LIMIT 1
+          )
+        ) AS Billing_Address,
 
-   LEFT JOIN terms_conditions tc
-     ON s.Terms_Conditions_Id = tc.id
+        tc.Title AS Terms_Conditions_Title
 
-   WHERE s.Sale_Id = ?`,
+      FROM ${salesTable} s
+
+      LEFT JOIN add_party p
+        ON s.Party_Id = p.Party_Id
+
+      LEFT JOIN terms_conditions tc
+        ON s.Terms_Conditions_Id = tc.id
+
+      WHERE s.Sale_Id = ?
+      `,
       [saleId]
     );
 
     if (!saleData.length) {
-      return res.status(404).json({ success: false, message: "Sale not found." });
+      return res.status(404).json({
+        success: false,
+        message: "Sale not found.",
+      });
     }
 
     const saleHeader = saleData[0];
-    console.log(saleHeader)
 
+    // =========================================
+    // FETCH ALL UNITS
+    // =========================================
 
-
-    //   const [items] = await connection.query(
-    //     `
-    // SELECT
-    //   si.Sale_Items_Id,
-    //   si.Item_Id,
-
-    //   i.Item_Name,
-    //   i.Item_HSN,
-    //   i.Item_Unit,
-    //   i.Item_Category,
-
-    //   -- CURRENT ITEM MASTER
-    //   i.Primary_Unit AS Current_Primary_Unit,
-    //   i.Secondary_Unit AS Current_Secondary_Unit,
-    //   i.Conversion_Rate,
-
-    //   si.Quantity,
-
-    //   -- HISTORICAL SALE SNAPSHOT (FROM IDS)
-    //   pu1.Unit_Shorthand AS Primary_Unit_Snapshot,
-    //   pu2.Unit_Shorthand AS Secondary_Unit_Snapshot,
-    //   pu3.Unit_Shorthand AS Selected_Unit,
-
-    //   si.Sale_Price,
-    //   si.Discount_On_Sale_Price,
-    //   si.Discount_Type_On_Sale_Price,
-    //   si.Tax_Amount,
-    //   si.Tax_Type,
-    //   si.Amount,
-    //   si.created_at
-
-    // FROM ${saleItemTable} si
-
-    // LEFT JOIN ${itemTable} i
-    //   ON si.Item_Id = i.Item_Id
-
-    // LEFT JOIN units pu1
-    //   ON pu1.id = si.Primary_Unit_Snapshot_Id
-
-    // LEFT JOIN units pu2
-    //   ON pu2.id = si.Secondary_Unit_Snapshot_Id
-
-    // LEFT JOIN units pu3
-    //   ON pu3.id = si.Selected_Unit_Id
-
-    // WHERE si.Sale_Id = ?
-
-    // ORDER BY si.created_at DESC
-    // `,
-    //     [saleId]
-    //   );
-    const [items] = await connection.query(
-      `
-  SELECT
-    si.Sale_Items_Id,
-    si.Item_Id,
-
-    i.Item_Name,
-    i.Item_HSN,
-    i.Item_Category,
-    i.Item_Type,
-    i.Discount_On_MRP_For_Sale AS Current_MRP_Discount,
-
-    -- CURRENT ITEM MASTER UNITS FROM IDs
-    iu.Unit_Shorthand AS Item_Unit,
-    cpu.Unit_Shorthand AS Current_Primary_Unit,
-    csu.Unit_Shorthand AS Current_Secondary_Unit,
-
-    i.Conversion_Rate,
-
-    si.Quantity,
-    si.Free_Quantity,
-
-    -- HISTORICAL SALE SNAPSHOT (FROM IDS)
-    pu1.Unit_Shorthand AS Primary_Unit_Snapshot,
-    pu2.Unit_Shorthand AS Secondary_Unit_Snapshot,
-    pu3.Unit_Shorthand AS Selected_Unit,
-      si.MRP,
-      si.Discount_On_MRP_For_Sale_Percentage,
-    si.Sale_Price,
-    si.Discount_On_Sale_Price,
-    si.Discount_Type_On_Sale_Price,
-    si.Tax_Amount,
-    si.Tax_Type,
-    si.Amount,
-    si.created_at
-
-  FROM ${saleItemTable} si
-
-  LEFT JOIN ${itemTable} i
-    ON si.Item_Id = i.Item_Id
-
-  -- HISTORICAL TRANSACTION UNITS
-  LEFT JOIN units pu1
-    ON pu1.id = si.Primary_Unit_Snapshot_Id
-
-  LEFT JOIN units pu2
-    ON pu2.id = si.Secondary_Unit_Snapshot_Id
-
-  LEFT JOIN units pu3
-    ON pu3.id = si.Selected_Unit_Id
-
-  -- CURRENT MASTER UNITS
-  LEFT JOIN units cpu
-    ON i.Primary_Unit_Id = cpu.id
-
-  LEFT JOIN units csu
-    ON i.Secondary_Unit_Id = csu.id
-
-  LEFT JOIN units iu
-    ON i.Item_Unit_Id = iu.id
-
-  WHERE si.Sale_Id = ?
-
-  ORDER BY si.created_at DESC
-  `,
-      [saleId]
-    );
-    // if (!items.length) {
-    //   return res.status(404).json({ success: false, message: "No sale items found for this invoice." });
-    // }
     const [allUnits] = await connection.query(
       `
-  SELECT
-    Unit_Shorthand,
-    Unit_Name
-  FROM units
-  ORDER BY Unit_Name ASC
-  `
+      SELECT
+        id,
+        Unit_Shorthand,
+        Unit_Name
+      FROM units
+      ORDER BY Unit_Name ASC
+      `
     );
-    const formattedItems = items.map((it) => {
-      const oldPrimary =
-        it.Primary_Unit_Snapshot || null;
 
-      const oldSecondary =
-        it.Secondary_Unit_Snapshot || null;
+    // Format all units once.
+    // Every item can select any unit from this list.
 
-      const oldSelected =
-        it.Selected_Unit || null;
+    const formattedUnits = allUnits.map((unit) => ({
+      id: unit.id,
+      Unit_Shorthand: unit.Unit_Shorthand,
+      Unit_Name: unit.Unit_Name,
+    }));
 
-      const currentPrimary =
-        it.Current_Primary_Unit || null;
+    // =========================================
+    // FETCH SALE ITEMS
+    // =========================================
 
-      const currentSecondary = it.Current_Secondary_Unit || null;
+    const [items] = await connection.query(
+      `
+      SELECT
+        si.Sale_Items_Id,
+        si.Item_Id,
 
-      const hasHistoricalMRP = it.MRP !== null && Number(it.MRP) > 0;
-      const hasHistoricalFreeQuantity = it.Free_Quantity !== null && Number(it.Free_Quantity) > 0;
-      const price = Number(it.Sale_Price || 0);
+        i.Item_Name,
+        i.Item_HSN,
+        i.Item_Category,
+        i.Item_Type,
+        
 
-      let discountAmount = 0;
+       
+        si.Quantity,
+        si.Sale_Price,
+        si.Amount,
 
-      if (Number(it.Discount_On_Sale_Price || 0) > 0) {
-        if (it.Discount_Type_On_Sale_Price === "Percentage") {
-          discountAmount =
-            (price * Number(it.Discount_On_Sale_Price)) / 100;
-        } else {
-          discountAmount = Number(
-            it.Discount_On_Sale_Price
-          );
-        }
-      }
-      // =====================================================
-      // DID THIS OLD SALE ACTUALLY USE THE OLD SECONDARY?
-      // =====================================================
-      //
-      // Old snapshot:
-      // KG / GM
-      //
-      // Selected:
-      // GM
-      //
-      // => true
-      // =====================================================
+        pu.Unit_Shorthand AS Selected_Unit,
 
-      const oldUsedSecondary =
-        oldSecondary &&
-        oldSelected === oldSecondary;
+        si.created_at
 
+      FROM ${saleItemTable} si
 
-      let unitCodes = [];
+      LEFT JOIN ${itemTable} i
+        ON si.Item_Id = i.Item_Id
 
+      LEFT JOIN units pu
+        ON pu.id = si.Selected_Unit_Id
 
-      // =====================================================
-      // CASE 1
-      // OLD SALE USED SECONDARY
-      //
-      // Old sale:
-      // KG / GM
-      // selected GM
-      //
-      // Current master:
-      // KG / BOX
-      //
-      // EDIT OLD SALE SHOW:
-      // KG / GM
-      // =====================================================
+      WHERE si.Sale_Id = ?
 
-      if (oldUsedSecondary) {
-        unitCodes = [
-          oldPrimary,
-          oldSecondary,
-        ].filter(Boolean);
-      }
+      ORDER BY si.created_at DESC
+      `,
+      [saleId]
+    );
+// si.Item_Unit,i.Item_Purity,
+    // =========================================
+    // FORMAT SALE ITEMS
+    // =========================================
 
+    const formattedItems = items.map((it) => ({
+      Sale_Items_Id: it.Sale_Items_Id,
 
-      // =====================================================
-      // CASE 2
-      // OLD SALE USED PRIMARY
-      //
-      // Old sale:
-      // KG / GM
-      // selected KG
-      //
-      // Current master:
-      // KG / BOX
-      //
-      // EDIT OLD SALE SHOW:
-      // KG / BOX
-      // =====================================================
+      Item_Id: it.Item_Id,
+      Item_Name: it.Item_Name,
+      Item_HSN: it.Item_HSN,
+      Item_Category: it.Item_Category,
+      //Item_Purity: it.Item_Purity,
+      Item_Type: it.Item_Type,
 
-      else {
-        unitCodes = [
-          currentPrimary,
-          currentSecondary,
-        ].filter(Boolean);
-      }
+      Item_Unit: it.Item_Unit,
 
+      Quantity: it.Quantity,
 
-      // Remove duplicate units
-      unitCodes = [...new Set(unitCodes)];
+      // Previously selected unit for this sale item
+      Selected_Unit: it.Selected_Unit,
 
+      // All units are available for selection
+      Available_Units: formattedUnits,
 
-      // =====================================================
-      // CREATE Available_Units
-      // =====================================================
+      Sale_Price: it.Sale_Price,
+      Amount: it.Amount,
 
-      const availableUnits = unitCodes.map((unitCode) => {
-        const masterUnit = allUnits.find(
-          (unit) =>
-            unit.Unit_Shorthand === unitCode
-        );
+      created_at: it.created_at,
+    }));
 
-        return {
-          Unit_Shorthand: unitCode,
-          Unit_Name:
-            masterUnit?.Unit_Name || unitCode,
-        };
-      });
+    // =========================================
+    // FETCH SALE EXCHANGES
+    // =========================================
 
+    const [exchanges] = await connection.query(
+      `
+      SELECT
+        id,
+        Sale_Id,
+        Item_Name,
+        Quantity,
+        Rate,
+        Amount,
+        created_at,
+        updated_at
 
-      return {
-        Sale_Items_Id: it.Sale_Items_Id,
+      FROM ${exchangeTable}
 
-        Item_Id: it.Item_Id,
+      WHERE Sale_Id = ?
 
-        Item_Name: it.Item_Name,
+      ORDER BY id ASC
+      `,
+      [saleId]
+    );
 
-        Item_HSN: it.Item_HSN,
-        Item_Type:it.Item_Type,
+    const formattedExchanges = exchanges.map((exchange) => ({
+      id: exchange.id,
+      Sale_Id: exchange.Sale_Id,
+      Item_Name: exchange.Item_Name,
+      Quantity: exchange.Quantity,
+      Rate: exchange.Rate,
+      Amount: exchange.Amount,
+      created_at: exchange.created_at,
+      updated_at: exchange.updated_at,
+    }));
 
-        // Legacy field
-        Item_Unit: it.Item_Unit,
+    // =========================================
+    // FETCH PAYMENT SPLITS
+    // =========================================
 
-        Item_Category: it.Item_Category,
-
-        Quantity: it.Quantity,
-
-        Free_Quantity: it.Free_Quantity,
-
-        hasHistoricalFreeQuantity,
-
-
-
-        // ================================================
-        // HISTORICAL TRANSACTION UNIT DATA
-        // ================================================
-
-        Primary_Unit:
-          it.Primary_Unit_Snapshot,
-
-        Secondary_Unit:
-          it.Secondary_Unit_Snapshot,
-
-        Selected_Unit: it.Selected_Unit,
-        Conversion_Rate: it.Conversion_Rate !== null
-          ? Number(it.Conversion_Rate)
-          : 0,
-        // What Edit Sale dropdown should display
-        Available_Units: availableUnits,
-
-
-        // ================================================
-        // PRICE / TAX
-        // ================================================
-        MRP: it.MRP,
-        Discount_On_MRP_For_Sale_Percentage: it.Discount_On_MRP_For_Sale_Percentage,
-        // CURRENT MASTER VALUE
-        Current_MRP_Discount: it.Current_MRP_Discount,
-        hasHistoricalMRP,
-
-        Sale_Price: it.Sale_Price,
-
-        Discount_On_Sale_Price: it.Discount_On_Sale_Price,
-
-        Discount_Type_On_Sale_Price:
-          it.Discount_Type_On_Sale_Price,
-        Discount_Amount: Number(
-          discountAmount.toFixed(2)
-        ),
-
-        Tax_Amount: it.Tax_Amount,
-
-        Tax_Type: it.Tax_Type || "None",
-
-        Amount:
-          it.Amount,
-
-        created_at:
-          it.created_at,
-      };
-    });
-    // 🔹 fetch splits with bank display name
     const [splits] = await connection.query(
-      `SELECT ps.*, ba.Account_Display_Name
-       FROM payment_splits ps
-       LEFT JOIN bank_accounts ba ON ba.id = ps.Bank_Account_Id
-       WHERE ps.Source_Type = 'Sale' AND ps.Source_Id = ?
-       ORDER BY ps.id ASC`,
-      [saleHeader.id]   // numeric id — add to SELECT if not already there
+      `
+      SELECT
+        ps.*,
+        ba.Account_Display_Name
+
+      FROM payment_splits ps
+
+      LEFT JOIN bank_accounts ba
+        ON ba.id = ps.Bank_Account_Id
+
+      WHERE ps.Source_Type = 'Sale'
+        AND ps.Source_Id = ?
+
+      ORDER BY ps.id ASC
+      `,
+      [saleHeader.id]
     );
-    // console.log("🔍 SALE SPLIT DEBUG");
-    // console.log("saleId param:", saleId);
-    // console.log("saleHeader.id:", saleHeader.id);
-    // console.log("splits:", splits);
-    // build a display summary for the header (e.g. "Cash + HDFC")
+
+    // =========================================
+    // PAYMENT TYPE DISPLAY
+    // =========================================
+
     const splitLabels = splits.map((s) =>
-      s.Payment_Type === "Bank" ? s.Account_Display_Name : s.Payment_Type
+      s.Payment_Type === "Bank"
+        ? s.Account_Display_Name
+        : s.Payment_Type
     );
+
     const counts = {};
-    splitLabels.forEach((l) => (counts[l] = (counts[l] || 0) + 1));
+
+    splitLabels.forEach((label) => {
+      if (!label) return;
+
+      counts[label] = (counts[label] || 0) + 1;
+    });
+
     const Payment_Type_Display = Object.entries(counts)
-      .map(([label, count]) => (count > 1 ? `${label} (x${count})` : label))
+      .map(([label, count]) =>
+        count > 1 ? `${label} (x${count})` : label
+      )
       .join(" + ");
+
+    // =========================================
+    // RESPONSE
+    // =========================================
 
     return res.status(200).json({
       success: true,
 
       invoicePartyDetails: {
         Sale_Id: saleHeader.Sale_Id,
+        Sale_Mode: saleHeader.Sale_Mode,
+
+        Party_Id: saleHeader.Party_Id,
         Party_Name: saleHeader.Party_Name,
+
         Billing_Name: saleHeader.Billing_Name,
-        Phone_Number: saleHeader.Phone_Number || saleHeader.Party_Phone_Number||"",
+
+        Phone_Number:
+          saleHeader.Phone_Number ||
+          saleHeader.Party_Phone_Number ||
+          "",
+
         Billing_Address: saleHeader.Billing_Address,
-          addresses: saleHeader.Billing_Address
-    ? [
-        {
-          Address_Type: "Billing",
-          Address_Text: saleHeader.Billing_Address,
-          Is_Default: true,
-        },
-      ]
-    : [],
+
+        addresses: saleHeader.Billing_Address
+          ? [
+              {
+                Address_Type: "Billing",
+                Address_Text: saleHeader.Billing_Address,
+                Is_Default: true,
+              },
+            ]
+          : [],
+
         GSTIN: saleHeader.GSTIN,
+
         State_Of_Supply: saleHeader.State_Of_Supply,
         State: saleHeader.State,
-        //Reference_Number: saleHeader.Reference_Number,
+
         Payment_Type_Display,
+
         Invoice_Number: saleHeader.Invoice_Number,
         Invoice_Number_Prefix: saleHeader.Invoice_Number_Prefix,
         Invoice_Number_Value: saleHeader.Invoice_Number_Value,
+
         Invoice_Date: saleHeader.Invoice_Date,
+        Delivery_Date: saleHeader.Delivery_Date,
+
+        // Overall tax
+        Tax_Type: saleHeader.Tax_Type,
+
+        // Making charges
+        Making_Charges_Percentage:
+          saleHeader.Making_Charges_Percentage,
+
+        Making_Charges_Amount:
+          saleHeader.Making_Charges_Amount,
+
+        // HUID charges
+        Huid_Charges_Amount:
+          saleHeader.Huid_Charges_Amount,
+
+        Huid_Tax_Type: saleHeader.Huid_Tax_Type,
+
+        // Transaction discount
+        Transaction_Discount_Percentage:
+          saleHeader.Transaction_Discount_Percentage,
+
+        Transaction_Discount_Amount:
+          saleHeader.Transaction_Discount_Amount,
+
+        // Totals
         Total_Amount: saleHeader.Total_Amount,
         Round_Off: saleHeader.Round_Off,
         Total_Received: saleHeader.Total_Received,
         Balance_Due: saleHeader.Balance_Due,
-        Terms_Conditions_Id: saleHeader.Terms_Conditions_Id,
-        Terms_Conditions_Description: saleHeader.Terms_Conditions_Description,
-        Transaction_Discount_Percentage: saleHeader.Transaction_Discount_Percentage,
-        Transaction_Discount_Amount: saleHeader.Transaction_Discount_Amount
 
+        Terms_Conditions_Id: saleHeader.Terms_Conditions_Id,
+
+        Terms_Conditions_Description:
+          saleHeader.Terms_Conditions_Description,
+
+        Terms_Conditions_Title:
+          saleHeader.Terms_Conditions_Title,
       },
 
+      // All units available for selection
+      allUnits: formattedUnits,
+
+      // Payment rows
       splits: splits.map((split) => ({
         Id: split.id,
         Payment_Type: split.Payment_Type,
@@ -2563,31 +3637,21 @@ const getSingleSale = async (req, res, next) => {
         Reference_Number: split.Reference_Number,
         Amount: split.Amount,
       })),
+
+      // Sale item rows
       items: formattedItems,
-      // items: items.map((it) => ({
-      //   Sale_Items_Id: it.Sale_Items_Id,
-      //   Item_Id: it.Item_Id,
-      //   Item_Name: it.Item_Name,
-      //   Item_HSN: it.Item_HSN,
-      //   Item_Unit: it.Item_Unit,
-      //   Item_Category: it.Item_Category,
-      //   Quantity: it.Quantity,
-      //   Sale_Price: it.Sale_Price,
-      //   Discount_On_Sale_Price: it.Discount_On_Sale_Price,
-      //   Discount_Type_On_Sale_Price: it.Discount_Type_On_Sale_Price,
-      //   Tax_Amount: it.Tax_Amount,
-      //   Tax_Type: it.Tax_Type || "None",
-      //   Amount: it.Amount,
-      //   created_at: it.created_at,
-      // })),
+
+      // Old jewellery exchange rows
+      exchanges: formattedExchanges,
     });
   } catch (err) {
-    console.error("❌ Error getting single sale:", err);
+    console.error("Error getting single sale:", err);
     next(err);
   } finally {
     if (connection) connection.release();
   }
 };
+
 const generateInvoiceHtml = (sale) => {
   const { invoicePartyDetails, items } = sale;
 
@@ -3165,6 +4229,2010 @@ const generateNextId = async (connection, table, column, prefix) => {
  */
 
 
+// const editSale = async (req, res, next) => {
+//   let connection;
+//   try {
+//     connection = await db.getConnection();
+//     await connection.beginTransaction();
+//     const { Sale_Id: saleId } = req.params;
+
+//     const [existingSale] = await connection.query(
+//       `SELECT *
+//    FROM add_sale
+//    WHERE Sale_Id = ?
+//    LIMIT 1
+//    FOR UPDATE`,
+//       [saleId]
+//     );
+//     if (existingSale.length === 0) {
+//       await connection.rollback();
+
+//       return res.status(404).json({
+//         success: false,
+//         message: "No such Sale found.",
+//       });
+//     }
+//     // IMPORTANT:
+//     // Save old party before changing the sale
+//     const oldPartyId = existingSale[0].Party_Id;
+//     const saleIdNumber = existingSale[0].id;
+
+//     const cleanData = sanitizeObject(req.body);
+//     const validation = saleSchema.safeParse(cleanData);
+//     if (!validation.success) {
+//       await connection.rollback();
+
+//       return res.status(400).json({
+//         success: false,
+//         errors: validation.error.errors,
+//       });
+//     }
+
+//     const {
+//       Party_Name,
+//       Billing_Name,
+//       Invoice_Number,
+//       Invoice_Number_Prefix,
+//       Invoice_Number_Value,
+//       Phone_Number,        // ← add
+//       Billing_Address,     // ← add
+//       Invoice_Date,
+//       Delivery_Date,
+//       State_Of_Supply,
+
+
+//       Tax_Type,
+//       Making_Charges_Percentage,
+//       Making_Charges_Amount,
+//       Huid_Charges_Amount,
+//       Huid_Tax_Type,
+//       Transaction_Discount_Percentage,
+//       Transaction_Discount_Amount,
+//       Total_Amount,
+//       Round_Off,
+//       Total_Received,
+//       Balance_Due,
+//       //Reference_Number,
+//       splits,   // 🔹 replaces single Payment_Type / Bank_Account_Id
+//       items,
+//       // Terms & Conditions
+//       Terms_Conditions_Id,
+//       Terms_Conditions_Description
+//     } = validation.data;
+
+//     //await connection.beginTransaction();
+//     let termsId = null;
+//     let termsDescription = null;
+
+//     if (
+//       Terms_Conditions_Id &&
+//       Terms_Conditions_Description?.trim()
+//     ) {
+//       // Saved template selected and untouched
+//       termsId = Number(Terms_Conditions_Id);
+//       termsDescription =
+//         Terms_Conditions_Description.trim();
+
+//     } else if (Terms_Conditions_Description?.trim()) {
+//       // Custom / edited description
+//       termsId = null;
+//       termsDescription = Terms_Conditions_Description.trim();
+//     }
+//     if (termsId) {
+//       const [[selectedTerm]] = await connection.query(
+//         `SELECT id
+//      FROM terms_conditions
+//      WHERE id = ?
+//        AND Sale_Invoice = 1
+//      LIMIT 1`,
+//         [termsId]
+//       );
+
+//       if (!selectedTerm) {
+//         await connection.rollback();
+
+//         return res.status(400).json({
+//           success: false,
+//           message: "Invalid Terms & Conditions for Sale Invoice.",
+//         });
+//       }
+//     }
+//     const totalAmount = Number(Total_Amount) || 0;
+//     const roundOffValue = Number(Round_Off) || 0
+//     let validSplits = [];
+
+//     if (totalAmount > 0) {
+//       const normalizedSplits = (splits || [])
+//         .filter((split) => {
+//           // Must have payment type
+//           if (!split.Payment_Type) {
+//             return false;
+//           }
+
+//           // Bank must have selected bank account
+//           if (
+//             split.Payment_Type === "Bank" &&
+//             !split.Bank_Account_Id
+//           ) {
+//             return false;
+//           }
+
+//           return true;
+//         })
+//         .map((split) => ({
+//           ...split,
+//           Amount: Number(split.Amount) || 0,
+//         }));
+
+
+//       validSplits = normalizedSplits.filter(
+//         (split, index) => {
+
+//           // FIRST valid payment method:
+//           // always preserve, even ₹0
+//           if (index === 0) {
+//             return true;
+//           }
+
+//           // Every payment after first:
+//           // only preserve positive amount
+//           return split.Amount > 0;
+//         }
+//       );
+//     }
+//     // const totalReceived = Total_Received === "" || Total_Received === undefined
+//     //   ? 0
+//     //   : Number(Total_Received);
+//     const totalReceived = validSplits.reduce(
+//       (sum, split) => sum + (Number(split.Amount) || 0),
+//       0
+//     );
+//     const balanceDue = totalAmount - totalReceived;
+
+//     // 🔹 received cannot exceed total
+//     if (totalReceived > totalAmount) {
+//       await connection.rollback();
+//       return res.status(400).json({
+//         success: false,
+//         message: "Received amount should be less than or equal to Total Amount",
+//       });
+//     }
+
+//     // 🔹 validate splits
+//     if (totalReceived > 0) {
+//       try {
+//         validateSplits(validSplits, totalReceived);
+//       } catch (validationErr) {
+//         await connection.rollback();
+//         return res.status(400).json({ success: false, message: validationErr.message });
+//       }
+//     }
+
+
+
+//     // =========================================================
+//     // RESOLVE PARTY — EDIT SALE
+//     // =========================================================
+//     //
+//     // EDIT SALE RULE:
+//     //
+//     // Party_Name is always mandatory because even an anonymous
+//     // cash invoice already comes back as:
+//     //
+//     // Party_Name = "Cash Sale"
+//     //
+//     // ---------------------------------------------------------
+//     //
+//     // SPECIAL "Cash Sale" PARTY:
+//     //
+//     // add_party:
+//     //   ❌ NEVER update Billing_Name
+//     //   ❌ NEVER update Phone_Number
+//     //   ❌ NEVER update GSTIN
+//     //   ❌ NEVER create/update Billing_Address
+//     //
+//     // add_sale:
+//     //   ✅ Billing_Name is invoice-specific
+//     //   ✅ Phone_Number is invoice-specific
+//     //   ✅ Billing_Address is invoice-specific
+//     //
+//     // ---------------------------------------------------------
+//     //
+//     // NORMAL PARTY:
+//     //
+//     // If party doesn't exist:
+//     //   → create master
+//     //   → initialize Billing_Name
+//     //   → initialize Phone_Number
+//     //   → initialize first Billing_Address
+//     //
+//     // If party exists:
+//     //   → initialize Billing_Name only if master blank
+//     //   → initialize Phone_Number only if master blank
+//     //   → initialize Billing_Address only if none exists
+//     //
+//     // But add_sale ALWAYS receives the current invoice values.
+//     //
+//     // GSTIN is readonly in Sale Edit and is NEVER updated here.
+//     // =========================================================
+
+
+//     const partyName = Party_Name?.trim();
+
+//     if (!partyName) {
+//       await connection.rollback();
+
+//       return res.status(400).json({
+//         success: false,
+//         message: "Party name is required.",
+//       });
+//     }
+
+
+//     // =========================================================
+//     // IDENTIFY SPECIAL CASH SALE PARTY
+//     // =========================================================
+
+//     const isCashSaleParty =
+//       partyName.toLowerCase() === "cash sale";
+
+
+//     // =========================================================
+//     // FIND PARTY
+//     // =========================================================
+
+//     const [partyRows] = await connection.query(
+//       `SELECT *
+//    FROM add_party
+//    WHERE TRIM(Party_Name) = TRIM(?)
+//    LIMIT 1`,
+//       [partyName]
+//     );
+
+//     let Party_Id;
+
+
+//     // =========================================================
+//     // CASE 1: PARTY DOES NOT EXIST
+//     // =========================================================
+
+//     if (partyRows.length === 0) {
+
+//       // =======================================================
+//       // A. SPECIAL CASH SALE PARTY DOESN'T EXIST
+//       // =======================================================
+//       //
+//       // Normally Cash Sale should already exist.
+//       //
+//       // If somehow missing, recreate ONLY the system party.
+//       // Customer details still do NOT belong in its master.
+//       // =======================================================
+
+//       if (isCashSaleParty) {
+
+//         const [partyResult] = await connection.execute(
+//           `INSERT INTO add_party
+//        (
+//          Party_Name,
+//          created_at,
+//          updated_at
+//        )
+//        VALUES (?, NOW(), NOW())`,
+//           [partyName]
+//         );
+
+//         const partyIdNumber = partyResult.insertId;
+
+//         Party_Id =
+//           "PTY" +
+//           partyIdNumber.toString().padStart(3, "0");
+
+//         await connection.execute(
+//           `UPDATE add_party
+//        SET Party_Id = ?
+//        WHERE id = ?`,
+//           [
+//             Party_Id,
+//             partyIdNumber,
+//           ]
+//         );
+//       }
+
+
+//       // =======================================================
+//       // B. BRAND-NEW NORMAL PARTY
+//       // =======================================================
+
+//       else {
+
+//         const [partyResult] = await connection.execute(
+//           `INSERT INTO add_party
+//        (
+//          Party_Name,
+//          Billing_Name,
+//          Phone_Number,
+//          created_at,
+//          updated_at
+//        )
+//        VALUES (?, ?, ?, NOW(), NOW())`,
+//           [
+//             partyName,
+//             cleanValue(Billing_Name),
+//             cleanValue(Phone_Number),
+//           ]
+//         );
+
+//         const partyIdNumber = partyResult.insertId;
+
+//         Party_Id =
+//           "PTY" +
+//           partyIdNumber.toString().padStart(3, "0");
+
+//         await connection.execute(
+//           `UPDATE add_party
+//        SET Party_Id = ?
+//        WHERE id = ?`,
+//           [
+//             Party_Id,
+//             partyIdNumber,
+//           ]
+//         );
+
+
+//         // =====================================================
+//         // FIRST BILLING ADDRESS -> DEFAULT
+//         // =====================================================
+
+//         if (Billing_Address?.trim()) {
+
+//           await connection.execute(
+//             `INSERT INTO add_party_addresses
+//          (
+//            Party_Id,
+//            Address_Type,
+//            Address_Text,
+//            Is_Default,
+//            created_at,
+//            updated_at
+//          )
+//          VALUES (?, 'Billing', ?, 1, NOW(), NOW())`,
+//             [
+//               Party_Id,
+//               cleanValue(Billing_Address),
+//             ]
+//           );
+//         }
+//       }
+//     }
+
+
+//     // =========================================================
+//     // CASE 2: PARTY ALREADY EXISTS
+//     // =========================================================
+
+//     else {
+
+//       const existingParty = partyRows[0];
+
+//       Party_Id = existingParty.Party_Id;
+
+
+//       // =======================================================
+//       // A. SPECIAL CASH SALE PARTY
+//       // =======================================================
+//       //
+//       // DO ABSOLUTELY NOTHING TO MASTER.
+//       //
+//       // Cash Sale represents many different walk-in customers.
+//       //
+//       // Billing_Name / Phone / Address entered on this invoice
+//       // belong ONLY to add_sale.
+//       // =======================================================
+
+//       if (isCashSaleParty) {
+
+//         // Intentionally empty.
+//       }
+
+
+//       // =======================================================
+//       // B. NORMAL EXISTING PARTY
+//       // =======================================================
+
+//       else {
+
+//         // =====================================================
+//         // 1. BILLING NAME
+//         //
+//         // Initialize master only when blank.
+//         // =====================================================
+
+//         if (
+//           !existingParty.Billing_Name?.trim() &&
+//           Billing_Name?.trim()
+//         ) {
+
+//           await connection.execute(
+//             `UPDATE add_party
+//          SET
+//            Billing_Name = ?,
+//            updated_at = NOW()
+//          WHERE Party_Id = ?`,
+//             [
+//               cleanValue(Billing_Name),
+//               Party_Id,
+//             ]
+//           );
+//         }
+
+
+//         // =====================================================
+//         // 2. PHONE NUMBER
+//         //
+//         // Initialize master only when blank.
+//         // =====================================================
+
+//         if (
+//           !existingParty.Phone_Number?.trim() &&
+//           Phone_Number?.trim()
+//         ) {
+
+//           await connection.execute(
+//             `UPDATE add_party
+//          SET
+//            Phone_Number = ?,
+//            updated_at = NOW()
+//          WHERE Party_Id = ?`,
+//             [
+//               //Phone_Number.trim(),
+//               cleanValue(Phone_Number),
+//               Party_Id,
+//             ]
+//           );
+//         }
+
+
+//         // =====================================================
+//         // 3. BILLING ADDRESS
+//         //
+//         // Add first address only if no Billing address exists.
+//         // =====================================================
+
+//         if (Billing_Address?.trim()) {
+
+//           const [[addressCount]] =
+//             await connection.query(
+//               `SELECT COUNT(*) AS total
+//            FROM add_party_addresses
+//            WHERE Party_Id = ?
+//              AND Address_Type = 'Billing'`,
+//               [Party_Id]
+//             );
+
+//           if (Number(addressCount.total) === 0) {
+
+//             await connection.execute(
+//               `INSERT INTO add_party_addresses
+//            (
+//              Party_Id,
+//              Address_Type,
+//              Address_Text,
+//              Is_Default,
+//              created_at,
+//              updated_at
+//            )
+//            VALUES (?, 'Billing', ?, 1, NOW(), NOW())`,
+//               [
+//                 Party_Id,
+//                 //Billing_Address.trim(),
+//                 cleanValue(Billing_Address)
+//               ]
+//             );
+//           }
+//         }
+
+
+//         // =====================================================
+//         // GSTIN
+//         // =====================================================
+//         //
+//         // GSTIN is readonly in Sale Edit.
+//         // NEVER update add_party.GSTIN from here.
+//       }
+//     }
+
+
+//     // =========================================================
+//     // UPDATE INVOICE SNAPSHOT
+//     // =========================================================
+//     //
+//     // IMPORTANT:
+//     //
+//     // These values describe THIS invoice.
+//     //
+//     // NORMAL PARTY:
+//     //   → current UI values overwrite this bill.
+//     //
+//     // CASH SALE:
+//     //   → current UI values also belong only to this bill.
+//     //
+//     // Therefore we DON'T need finalBillingName /
+//     // finalPhoneNumber / finalBillingAddress anymore.
+//     //
+//     // Whatever Edit Sale UI sends is saved on THIS invoice.
+//     // =========================================================
+//     const transactionDiscountPercentage =
+//       normalizeNumber(Transaction_Discount_Percentage);
+
+//     const transactionDiscountAmount =
+//       normalizeNumber(Transaction_Discount_Amount);
+//     if (
+//       transactionDiscountPercentage !== null &&
+//       transactionDiscountPercentage > 100
+//     ) {
+//       return res.status(400).json({
+//         success: false,
+//         message: "Transaction discount percentage cannot be greater than 100%",
+//       });
+//     }
+//     const cleanTransactionDiscountPercentage =
+//       transactionDiscountPercentage > 0
+//         ? transactionDiscountPercentage
+//         : null;
+
+//     const cleanTransactionDiscountAmount =
+//       transactionDiscountAmount > 0
+//         ? transactionDiscountAmount
+//         : null;
+
+
+
+//     // ---------------------------------------------------------
+//     // Get OLD invoice number before updating the sale
+//     // ---------------------------------------------------------
+
+//     const [oldSaleRows] = await connection.execute(
+//       `
+//   SELECT
+//     Invoice_Number,
+//     Invoice_Number_Prefix,
+//     Invoice_Number_Value
+//   FROM add_sale
+//   WHERE Sale_Id = ?
+//   LIMIT 1
+//   FOR UPDATE
+//   `,
+//       [saleId]
+//     );
+
+//     // const oldInvoiceNumber = String(
+//     //   oldSaleRows[0]?.Invoice_Number || ""
+//     // ).trim();
+
+//     const oldInvoicePrefix =
+//       String(
+//         oldSaleRows[0]?.Invoice_Number_Prefix ?? ""
+//       ).trim() || "None";
+
+//     const oldInvoiceValue =
+//       oldSaleRows[0]?.Invoice_Number_Value === null ||
+//         oldSaleRows[0]?.Invoice_Number_Value === undefined
+//         ? ""
+//         : String(oldSaleRows[0].Invoice_Number_Value).trim();
+
+
+//     // ---------------------------------------------------------
+//     // Current invoice prefix
+//     // ---------------------------------------------------------
+
+//     const invoicePrefix =
+//       String(Invoice_Number_Prefix ?? "").trim() || "None";
+
+
+//     // ---------------------------------------------------------
+//     // Current invoice number value
+//     // ---------------------------------------------------------
+
+//     const invoiceValueString =
+//       String(Invoice_Number_Value ?? "").trim();
+
+
+//     // ---------------------------------------------------------
+//     // Validate invoice number value
+//     // ---------------------------------------------------------
+
+//     if (
+//       invoiceValueString !== "" &&
+//       !/^\d+$/.test(invoiceValueString)
+//     ) {
+//       await connection.rollback();
+
+//       return res.status(400).json({
+//         success: false,
+//         message: "Invoice number must contain only digits.",
+//       });
+//     }
+
+
+//     // ---------------------------------------------------------
+//     // Convert invoice value
+//     //
+//     // Empty = no invoice number
+//     // 0 / 00 = no invoice number
+//     // ---------------------------------------------------------
+
+//     const invoiceNumberValue =
+//       invoiceValueString === ""
+//         ? null
+//         : Number(invoiceValueString);
+
+
+//     // ---------------------------------------------------------
+//     // Build legacy Invoice_Number
+//     //
+//     // None + 5000 -> "5000"
+//     // SAL + 5000  -> "SAL5000"
+//     // None + 0    -> NULL
+//     // SAL + 0     -> NULL
+//     // ---------------------------------------------------------
+
+//     const invoiceNumber = buildLegacyInvoiceNumber(
+//       invoicePrefix,
+//       invoiceNumberValue
+//     );
+
+
+//     // ---------------------------------------------------------
+//     // Handle invoice prefix sequence
+//     // ---------------------------------------------------------
+
+//     if (invoiceNumberValue !== null) {
+
+//       // -------------------------------------------------------
+//       // If old invoice used a different prefix/value,
+//       // release old prefix sequence when old number was latest.
+//       // -------------------------------------------------------
+
+//       const invoicePrefixChanged =
+//         oldInvoicePrefix !== invoicePrefix;
+
+
+//       if (
+//         invoicePrefixChanged &&
+//         oldInvoiceValue !== "" &&
+//         Number(oldInvoiceValue) !== 0
+//       ) {
+
+//         const oldNumber = Number(oldInvoiceValue);
+
+//         const [oldPrefixRows] = await connection.execute(
+//           `
+//       SELECT
+//         id,
+//         last_number
+//       FROM transactions_prefixes
+//       WHERE transaction_type = 'sale'
+//         AND prefix_name = ?
+//       LIMIT 1
+//       FOR UPDATE
+//       `,
+//           [oldInvoicePrefix]
+//         );
+
+
+//         if (oldPrefixRows.length > 0) {
+
+//           const oldPrefixRow = oldPrefixRows[0];
+
+//           const oldLastNumber =
+//             Number(oldPrefixRow.last_number) || 0;
+
+
+//           // ---------------------------------------------------
+//           // Only release if old invoice was the latest number
+//           // ---------------------------------------------------
+
+//           if (oldNumber === oldLastNumber) {
+
+//             await connection.execute(
+//               `
+//           UPDATE transactions_prefixes
+//           SET last_number = ?
+//           WHERE id = ?
+//           `,
+//               [
+//                 Math.max(0, oldLastNumber - 1),
+//                 oldPrefixRow.id,
+//               ]
+//             );
+//           }
+//         }
+//       }
+
+
+//       // -------------------------------------------------------
+//       // Find + LOCK NEW prefix row
+//       // -------------------------------------------------------
+
+//       const [prefixRows] = await connection.execute(
+//         `
+//     SELECT
+//       id,
+//       transaction_type,
+//       prefix_name,
+//       last_number,
+//       is_active
+//     FROM transactions_prefixes
+//     WHERE transaction_type = 'sale'
+//       AND prefix_name = ?
+//     LIMIT 1
+//     FOR UPDATE
+//     `,
+//         [invoicePrefix]
+//       );
+
+
+//       // -------------------------------------------------------
+//       // Prefix must exist
+//       // -------------------------------------------------------
+
+//       if (prefixRows.length === 0) {
+//         await connection.rollback();
+
+//         return res.status(400).json({
+//           success: false,
+//           message: `Invoice prefix "${invoicePrefix}" does not exist.`,
+//         });
+//       }
+
+
+//       const prefixRow = prefixRows[0];
+
+//       const currentLastNumber =
+//         Number(prefixRow.last_number) || 0;
+
+
+//       // -------------------------------------------------------
+//       // Update NEW prefix sequence if necessary
+//       // -------------------------------------------------------
+
+//       if (invoiceNumberValue > currentLastNumber) {
+
+//         await connection.execute(
+//           `
+//       UPDATE transactions_prefixes
+//       SET last_number = ?
+//       WHERE id = ?
+//       `,
+//           [
+//             invoiceNumberValue,
+//             prefixRow.id,
+//           ]
+//         );
+//       }
+//     }
+
+
+//     // ---------------------------------------------------------
+//     // Check duplicate invoice number
+//     // ---------------------------------------------------------
+
+//     if (invoiceNumber !== null) {
+
+//       const [duplicateRows] = await connection.execute(
+//         `
+//     SELECT Sale_Id
+//     FROM add_sale
+//     WHERE Invoice_Number = ?
+//       AND Sale_Id <> ?
+//     LIMIT 1
+//     FOR UPDATE
+//     `,
+//         [
+//           invoiceNumber,
+//           saleId,
+//         ]
+//       );
+
+
+//       if (duplicateRows.length > 0) {
+
+//         await connection.rollback();
+
+//         return res.status(400).json({
+//           success: false,
+//           message: `Invoice number "${invoiceNumber}" already exists.`,
+//         });
+//       }
+//     }
+//     await connection.query(
+//       `UPDATE add_sale 
+//    SET
+//       Party_Id = ?,
+
+//       Billing_Name = ?,
+//       Phone_Number = ?,
+//       Billing_Address = ?,
+
+//       Invoice_Number = ?,
+//       Invoice_Number_Prefix = ?,
+//       Invoice_Number_Value = ?,
+
+//       Invoice_Date = ?,
+//       State_Of_Supply = ?,
+
+//       Transaction_Discount_Percentage = ?,
+//       Transaction_Discount_Amount = ?,
+
+//       Total_Amount = ?,
+//       Round_Off = ?,
+//       Total_Received = ?,
+//       Balance_Due = ?,
+
+//       Terms_Conditions_Id = ?,
+//       Terms_Conditions_Description = ?,
+
+//       updated_at = NOW()
+
+//    WHERE Sale_Id = ?`,
+//       [
+//         Party_Id,
+
+//         // Invoice-specific snapshots
+//         cleanValue(Billing_Name),
+//         cleanValue(Phone_Number),
+//         cleanValue(Billing_Address),
+
+//         // Invoice number
+//         invoiceNumber,
+//         invoicePrefix,
+//         invoiceNumberValue,
+
+//         Invoice_Date,
+//         cleanValue(State_Of_Supply),
+
+//         cleanTransactionDiscountPercentage,
+//         cleanTransactionDiscountAmount,
+
+//         totalAmount,
+//         roundOffValue,
+//         totalReceived,
+//         balanceDue,
+
+//         // Terms & Conditions
+//         termsId,
+//         termsDescription,
+
+//         saleId,
+//       ]
+//     );
+
+//     await connection.query(
+//       `UPDATE sale_return
+//    SET
+//       Invoice_Number = ?,
+//       Invoice_Date = ?,
+//       updated_at = NOW()
+//    WHERE Sale_Id = ?`,
+//       [
+//         invoiceNumber,
+//         //Invoice_Number,
+//         Invoice_Date,
+//         saleId,
+//       ]
+//     );
+
+//     // 🔹 wipe old splits + ledger rows, re-insert fresh ones
+//     await deletePaymentSplits({
+//       connection,
+//       sourceType: "Sale",
+//       sourceId: saleIdNumber,
+//     });
+
+//     if (validSplits.length > 0) {
+//       await insertPaymentSplits({
+//         connection,
+//         sourceType: "Sale",
+//         sourceId: saleIdNumber,
+//         partyName: Party_Name,
+//         txnDate: Invoice_Date,
+//         splits: validSplits,
+//       });
+//     }
+//     const partyChanged =
+//       oldPartyId &&
+//       Party_Id &&
+//       oldPartyId !== Party_Id;
+
+
+//     // ─────────────────────────────────────────────
+//     // 1. REMOVE SALE FROM OLD PARTY
+//     // ─────────────────────────────────────────────
+//     if (partyChanged) {
+//       await reversePartyLedger({
+//         connection,
+
+//         // OLD PARTY
+//         partyId: oldPartyId,
+
+//         txnType: "Sale",
+
+//         // Same numeric Source_Id used when
+//         // original ledger row was created
+//         referenceId: saleIdNumber,
+//       });
+//     }
+
+
+//     // ─────────────────────────────────────────────
+//     // 2. ADD / UPDATE SALE FOR CURRENT PARTY
+//     // ─────────────────────────────────────────────
+//     await recordPartyLedger({
+//       connection,
+
+//       // NEW/CURRENT PARTY
+//       partyId: Party_Id,
+
+//       txnType: "Sale",
+
+//       referenceId: saleIdNumber,
+
+//       amount: totalAmount,
+
+//       txnDate: Invoice_Date,
+
+//       //docNumber: Invoice_Number,
+//       docNumber: invoiceNumber,
+
+//       balanceDue: balanceDue,
+//     });
+
+
+//     // =========================================================
+//     // OLD SALE ITEMS
+//     // =========================================================
+
+//     const [oldItems] = await connection.query(
+//       `SELECT *
+//    FROM add_sale_items
+//    WHERE Sale_Id = ?`,
+//       [saleId]
+//     );
+
+
+//     // =========================================================
+//     // STEP 1: RESOLVE ALL NEW SALE LINES
+//     // =========================================================
+
+//     const resolvedLines = [];
+
+//     for (const item of items) {
+
+//       // -------------------------------------------------------
+//       // EMPTY ROW
+//       // -------------------------------------------------------
+
+//       if (!item.Item_Name?.trim()) {
+
+//         if ((normalizeNumber(item.Amount) ?? 0) > 0) {
+//           await connection.rollback();
+
+//           return res.status(400).json({
+//             success: false,
+//             message: "Please enter an item name for the row.",
+//           });
+//         }
+
+//         continue;
+//       }
+
+
+//       // =======================================================
+//       // TRANSACTION SELECTED UNIT
+//       //
+//       // Frontend Item_Unit = selected transaction unit
+//       // add_item.Item_Unit is legacy and remains ""
+//       // =======================================================
+
+//       const Selected_Unit = item.Item_Unit?.trim() || null;
+//       const cleanFreeQuantity = Number(item.Free_Quantity) > 0
+//         ? Number(item.Free_Quantity)
+//         : null;
+
+//       let Item_Id = item.Item_Id || null;
+
+//       let dbItemRow = null;
+
+
+//       // =======================================================
+//       // FIND ITEM MASTER
+//       // =======================================================
+
+//       if (Item_Id) {
+
+//         const [rows] = await connection.query(
+//           `
+//         SELECT *
+//         FROM add_item
+//         WHERE Item_Id = ?
+//         LIMIT 1
+//       `,
+//           [Item_Id]
+//         );
+
+//         dbItemRow = rows[0] || null;
+
+//       } else {
+
+//         const [rows] = await connection.query(
+//           `
+//         SELECT *
+//         FROM add_item
+//         WHERE TRIM(Item_Name) = TRIM(?)
+//         LIMIT 1
+//       `,
+//           [item.Item_Name]
+//         );
+
+//         dbItemRow = rows[0] || null;
+
+//         Item_Id = dbItemRow?.Item_Id || null;
+//       }
+
+
+//       // These are what THIS sale row will save
+//       let stockDelta = 0;
+
+//       const normalQuantity = normalizeNumber(item.Quantity) ?? 0;
+
+//       //const freeQuantity =normalizeNumber(item.Free_Quantity) ?? 0;
+//       const freeQuantity = cleanFreeQuantity ?? 0;
+//       const totalQuantity =
+//         normalQuantity + freeQuantity;
+//       let snapshot = {
+//         Primary_Unit_Snapshot: null,
+//         Secondary_Unit_Snapshot: null,
+//       };
+//       let resolvedSelectedUnit =
+//         Selected_Unit;
+
+
+//       // =======================================================
+//       // CASE 1: BRAND-NEW ITEM
+//       // =======================================================
+
+//       if (!dbItemRow) {
+
+//         const [maxRow] = await connection.query(
+//           `
+//         SELECT
+//           MAX(
+//             CAST(
+//               SUBSTRING(Item_Id, 4)
+//               AS UNSIGNED
+//             )
+//           ) AS maxId
+//         FROM add_item
+//         WHERE Item_Id LIKE 'ITM%'
+//       `
+//         );
+
+//         const autoId =
+//           (maxRow[0]?.maxId || 0) + 1;
+
+//         Item_Id =
+//           "ITM" +
+//           autoId.toString().padStart(3, "0");
+
+
+//         // -----------------------------------------------------
+//         // FIRST SELECTED UNIT BECOMES PRIMARY
+//         //
+//         // New item + Kgs:
+//         //
+//         // Primary = Kgs
+//         // Secondary = NULL
+//         //
+//         // New item + NONE:
+//         //
+//         // Primary = NULL
+//         // -----------------------------------------------------
+
+//         const firstPrimaryUnit =
+//           Selected_Unit || null;
+
+
+//         //stockDelta =normalizeNumber(item.Quantity) ?? 0;
+//         stockDelta = totalQuantity;
+
+
+//         snapshot = {
+//           Primary_Unit_Snapshot:
+//             firstPrimaryUnit,
+
+//           Secondary_Unit_Snapshot:
+//             null,
+//         };
+
+
+//         await connection.execute(
+//           `
+//         INSERT INTO add_item
+//         (
+//           Item_Id,
+//           Item_Name,
+//           Item_Category,
+//           Item_HSN,
+
+//           Item_Unit,
+
+//           Primary_Unit,
+//           Secondary_Unit,
+//           Conversion_Rate,
+//            Sale_Price,
+
+//           Stock_Quantity,
+
+//           created_at,
+//           updated_at
+//         )
+//         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?,?, NOW(), NOW())
+//       `,
+//           [
+//             Item_Id,
+
+//             item.Item_Name.trim(),
+//             item.Item_Category || "",
+//             cleanValue(item.Item_HSN),
+
+//             // legacy field
+//             "",
+
+//             firstPrimaryUnit,
+//             null,
+//             null,
+//             normalizeNumber(item.Sale_Price) ?? null,
+//             // SALE = stock OUT
+//             -stockDelta,
+//           ]
+//         );
+
+
+//         dbItemRow = {
+//           Item_Id,
+
+//           Item_HSN:
+//             item.Item_HSN,
+
+//           Item_Category:
+//             item.Item_Category || "",
+
+//           Primary_Unit:
+//             firstPrimaryUnit,
+
+//           Secondary_Unit:
+//             null,
+
+//           Conversion_Rate:
+//             null,
+//         };
+//       }
+
+
+//       // =======================================================
+//       // CASE 2: EXISTING ITEM
+//       // =======================================================
+
+//       else {
+//         let firstUnitAssigned = false;
+//         // =====================================================
+//         // ⭐ IMPORTANT CASE:
+//         // EXISTING MASTER HAS NO PRIMARY YET
+//         //
+//         // Master:
+//         // Primary = NULL
+//         //
+//         // User edits sale and selects Kgs
+//         //
+//         // => Kgs becomes FIRST PRIMARY UNIT
+//         // =====================================================
+
+//         if (
+//           !dbItemRow.Primary_Unit &&
+//           Selected_Unit
+//         ) {
+
+//           await connection.query(
+//             `
+//           UPDATE add_item
+//           SET
+//             Primary_Unit = ?,
+//             Secondary_Unit = NULL,
+//             Conversion_Rate = NULL,
+//             Item_Unit = '',
+//             updated_at = NOW()
+//           WHERE Item_Id = ?
+//         `,
+//             [
+//               Selected_Unit,
+//               Item_Id,
+//             ]
+//           );
+
+
+//           // IMPORTANT:
+//           // Keep our in-memory master synchronized
+
+//           dbItemRow.Primary_Unit = Selected_Unit;
+
+//           dbItemRow.Secondary_Unit = null;
+
+//           dbItemRow.Conversion_Rate = null;
+//           firstUnitAssigned = true;
+
+
+//         }
+
+
+//         // =====================================================
+//         // FIND THIS ITEM'S OLD SALE LINE
+//         // =====================================================
+
+//         const oldSaleLine =
+//           oldItems.find(
+//             (old) =>
+//               String(old.Item_Id) ===
+//               String(Item_Id)
+//           );
+
+
+//         const oldPrimary =
+//           oldSaleLine?.Primary_Unit_Snapshot ||
+//           null;
+
+//         const oldSecondary =
+//           oldSaleLine?.Secondary_Unit_Snapshot ||
+//           null;
+
+//         const oldSelected =
+//           oldSaleLine?.Selected_Unit ||
+//           null;
+
+
+//         // =====================================================
+//         // OLD TRANSACTION ACTUALLY USED OLD SECONDARY?
+//         // =====================================================
+
+//         const oldUsedSecondary =
+//           !!(
+//             oldSaleLine &&
+//             oldSecondary &&
+//             oldSelected === oldSecondary
+//           );
+
+
+//         // =====================================================
+//         // UNIT RESOLUTION
+//         // =====================================================
+//         if (firstUnitAssigned) {
+
+//           //stockDelta =normalizeNumber(item.Quantity) ?? 0;
+//           stockDelta = totalQuantity;
+//           snapshot = {
+//             Primary_Unit_Snapshot:
+//               dbItemRow.Primary_Unit,
+
+//             Secondary_Unit_Snapshot:
+//               dbItemRow.Secondary_Unit,
+//           };
+
+//           resolvedSelectedUnit =
+//             dbItemRow.Primary_Unit;
+//         }
+//         else if (oldUsedSecondary) {
+
+//           // ---------------------------------------------------
+//           // Historical secondary transaction
+//           //
+//           // Example:
+//           //
+//           // Old:
+//           // KG / GM
+//           // Selected GM
+//           //
+//           // Master now:
+//           // KG / BOX
+//           //
+//           // Keep transaction KG / GM
+//           // ---------------------------------------------------
+
+//           // snapshot = {
+//           //   Primary_Unit:
+//           //     oldPrimary,
+
+//           //   Secondary_Unit:
+//           //     oldSecondary,
+//           // };
+//           snapshot = {
+//             Primary_Unit_Snapshot:
+//               oldPrimary,
+
+//             Secondary_Unit_Snapshot:
+//               oldSecondary,
+//           };
+
+
+//           resolvedSelectedUnit =
+//             Selected_Unit ||
+//             oldSelected;
+
+
+//           //const quantity =normalizeNumber(item.Quantity) ?? 0;
+//           const quantity = totalQuantity;
+
+//           // ---------------------------------------------------
+//           // Need conversion corresponding to old unit pair.
+//           // ---------------------------------------------------
+
+//           if (
+//             resolvedSelectedUnit ===
+//             oldSecondary
+//           ) {
+
+//             // const [[conversion]] =
+//             //   await connection.query(
+//             //     `
+//             //   SELECT Conversion_Rate
+//             //   FROM item_unit_conversions
+//             //   WHERE  Primary_Unit = ?
+//             //     AND Secondary_Unit = ?
+//             //   ORDER BY id DESC
+//             //   LIMIT 1
+//             // `,
+//             //     [
+
+//             //       oldPrimary,
+//             //       oldSecondary,
+//             //     ]
+//             //   );
+
+
+//             // const conversionRate =
+//             //   Number(
+//             //     conversion?.Conversion_Rate
+//             //   );
+
+
+//             // if (
+//             //   !Number.isFinite(conversionRate) ||
+//             //   conversionRate <= 0
+//             // ) {
+
+//             //   await connection.rollback();
+
+//             //   return res.status(400).json({
+//             //     success: false,
+//             //     message:
+//             //       `Conversion rate not found for ` +
+//             //       `"${oldPrimary}" to "${oldSecondary}" ` +
+//             //       `for item "${item.Item_Name}".`,
+//             //   });
+//             // }
+//             const conversionRate =
+//               Number(dbItemRow?.Conversion_Rate) || 0;
+
+//             if (conversionRate <= 0) {
+//               await connection.rollback();
+
+//               return res.status(400).json({
+//                 success: false,
+//                 message:
+//                   `Conversion rate not found for ` +
+//                   `"${oldPrimary}" to "${oldSecondary}" ` +
+//                   `for item "${item.Item_Name}".`,
+//               });
+//             }
+
+
+//             stockDelta = quantity / conversionRate;
+
+//           } else {
+
+//             // Selected primary
+//             stockDelta =
+//               quantity;
+//           }
+//         }
+
+
+//         // =====================================================
+//         // NORMAL CASE:
+//         // USE CURRENT ITEM MASTER
+//         // =====================================================
+
+//         else {
+
+//           const resolved =
+//             resolveUnitAndStockDelta({
+//               dbItemRow,
+
+//               Selected_Unit:
+//                 Selected_Unit,
+
+//               //Quantity:item.Quantity,
+//               Quantity: totalQuantity,
+//             });
+
+
+//           stockDelta =
+//             resolved.stockDelta;
+
+//           snapshot =
+//             resolved.snapshot;
+
+//           resolvedSelectedUnit =
+//             resolved.resolvedSelectedUnit;
+//         }
+
+
+//         // =====================================================
+//         // UPDATE SAFE ITEM MASTER FIELDS
+//         // =====================================================
+
+//         const updates = [];
+//         const params = [];
+
+
+//         if (
+//           item.Item_HSN &&
+//           item.Item_HSN !==
+//           dbItemRow.Item_HSN
+//         ) {
+
+//           updates.push(
+//             "Item_HSN = ?"
+//           );
+
+//           params.push(
+//             item.Item_HSN
+//           );
+//         }
+
+
+//         if (
+//           item.Item_Category !== undefined &&
+//           item.Item_Category !==
+//           dbItemRow.Item_Category
+//         ) {
+
+//           updates.push(
+//             "Item_Category = ?"
+//           );
+
+//           params.push(
+//             item.Item_Category || ""
+//           );
+//         }
+//         updates.push("Sale_Price = ?");
+//         params.push(
+//           normalizeNumber(item.Sale_Price) ?? null
+//         );
+
+
+//         if (updates.length > 0) {
+
+//           params.push(Item_Id);
+
+//           await connection.query(
+//             `
+//           UPDATE add_item
+//           SET
+//             ${updates.join(", ")},
+//             updated_at = NOW()
+//           WHERE Item_Id = ?
+//         `,
+//             params
+//           );
+//         }
+//       }
+
+
+//       // =======================================================
+//       // STORE RESOLVED TRANSACTION LINE
+//       // =======================================================
+
+//       resolvedLines.push({
+//         ...item,
+
+//         Item_Id,
+
+//         Stock_Delta: Number(stockDelta),
+
+//         snapshot,
+
+//         resolvedSelectedUnit,
+//       });
+//     }
+
+
+//     // =========================================================
+//     // STEP 2:
+//     // CALCULATE OLD BASE QUANTITY PER ITEM
+//     //
+//     // IMPORTANT:
+//     // Raw sale Quantity cannot be compared anymore.
+//     //
+//     // 500 gm != 500 Kg
+//     //
+//     // We need normalized/base quantities.
+//     // =========================================================
+
+//     const oldBaseQtyByItem = new Map();
+
+
+//     // =========================================================
+//     // STEP 2:
+//     // GET OLD BASE QUANTITY PER ITEM
+//     //
+//     // Priority:
+//     // 1. item_ledger.Base_Qty  ← preferred / exact value
+//     // 2. Snapshot + conversion  ← fallback for old/missing ledger
+//     // =========================================================
+
+//     for (const old of oldItems) {
+
+//       // =======================================================
+//       // HISTORICAL UNIT SNAPSHOT
+//       // =======================================================
+
+//       const oldPrimary = old.Primary_Unit_Snapshot || null;
+
+//       const oldSecondary = old.Secondary_Unit_Snapshot || null;
+
+//       const oldSelected = old.Selected_Unit || null;
+
+
+//       // =======================================================
+//       // FIRST: TRY ITEM LEDGER
+//       // =======================================================
+
+//       const [[ledgerRow]] = await connection.query(
+//         `
+//     SELECT Base_Qty
+//     FROM item_ledger
+//     WHERE Item_Id = ?
+//       AND Txn_Type = 'Sale'
+//       AND Source_Id = ?
+//     LIMIT 1
+//     `,
+//         [
+//           old.Item_Id,
+//           old.id,
+//         ]
+//       );
+
+
+//       let oldBaseQty;
+
+
+//       // =======================================================
+//       // CASE 1:
+//       // LEDGER EXISTS
+//       //
+//       // Use the exact Base_Qty that was originally applied
+//       // to add_item.Stock_Quantity.
+//       // =======================================================
+
+//       if (ledgerRow) {
+
+//         oldBaseQty =
+//           Number(ledgerRow.Base_Qty) || 0;
+//       }
+
+
+//       // =======================================================
+//       // CASE 2:
+//       // LEDGER DOES NOT EXIST
+//       //
+//       // Fallback using historical snapshot + conversion.
+//       // =======================================================
+
+//       else {
+
+//         // const rawQty =
+//         //   Number(old.Quantity) || 0;
+
+//         // oldBaseQty = rawQty;
+//         const normalQty =
+//           Number(old.Quantity) || 0;
+
+//         const freeQty =
+//           Number(old.Free_Quantity) || 0;
+
+//         const rawQty =
+//           normalQty + freeQty;
+
+//         oldBaseQty = rawQty;
+
+
+//         // -------------------------------------------------------
+//         // If the old transaction used the secondary unit,
+//         // convert it into the primary unit.
+//         //
+//         // Example:
+//         //
+//         // Primary   = Kg
+//         // Secondary = Gm
+//         // Quantity  = 500
+//         //
+//         // Base_Qty = 500 / 1000 = 0.5 Kg
+//         // -------------------------------------------------------
+
+//         if (
+//           oldPrimary &&
+//           oldSecondary &&
+//           oldSelected === oldSecondary
+//         ) {
+
+
+//           const [[itemMaster]] =
+//             await connection.query(
+//               `
+//     SELECT Conversion_Rate
+//     FROM add_item
+//     WHERE Item_Id = ?
+//     LIMIT 1
+//     `,
+//               [old.Item_Id]
+//             );
+
+//           // const conversionRate =
+//           //   Number(
+//           //     conversion?.Conversion_Rate
+//           //   );
+//           const conversionRate =
+//             Number(itemMaster?.Conversion_Rate) || 0;
+
+
+//           if (
+//             Number.isFinite(conversionRate) &&
+//             conversionRate > 0
+//           ) {
+
+//             oldBaseQty =
+//               rawQty / conversionRate;
+//           }
+
+//           // If conversion is missing/invalid,
+//           // keep rawQty as fallback instead of throwing.
+//         }
+//       }
+
+
+//       // =======================================================
+//       // ACCUMULATE BY ITEM
+//       //
+//       // Same item can occur multiple times in one sale.
+//       // =======================================================
+
+//       oldBaseQtyByItem.set(
+//         old.Item_Id,
+
+//         (
+//           oldBaseQtyByItem.get(
+//             old.Item_Id
+//           ) || 0
+//         ) + oldBaseQty
+//       );
+//     }
+
+//     // =========================================================
+//     // NEW BASE QUANTITY PER ITEM
+//     // =========================================================
+
+//     const newBaseQtyByItem = new Map();
+
+
+//     for (const line of resolvedLines) {
+
+//       newBaseQtyByItem.set(
+//         line.Item_Id,
+
+//         (
+//           newBaseQtyByItem.get(
+//             line.Item_Id
+//           ) || 0
+//         ) +
+//         Number(line.Stock_Delta || 0)
+//       );
+//     }
+
+
+//     // =========================================================
+//     // STEP 3:
+//     // APPLY NET STOCK DIFFERENCE
+//     //
+//     // Sale = OUT
+//     //
+//     // More sold => subtract more
+//     // Less sold => restore stock
+//     // =========================================================
+
+//     const allItemIds =
+//       new Set([
+//         ...newBaseQtyByItem.keys(),
+//         ...oldBaseQtyByItem.keys(),
+//       ]);
+
+
+//     for (const itemId of allItemIds) {
+
+//       const newQty =
+//         newBaseQtyByItem.get(itemId) || 0;
+
+//       const oldQty =
+//         oldBaseQtyByItem.get(itemId) || 0;
+
+
+//       const diff =
+//         newQty - oldQty;
+
+
+//       if (diff !== 0) {
+
+//         await connection.query(
+//           `
+//         UPDATE add_item
+//         SET
+//           Stock_Quantity =
+//             Stock_Quantity - ?,
+
+//           updated_at = NOW()
+
+//         WHERE Item_Id = ?
+//       `,
+//           [
+//             diff,
+//             itemId,
+//           ]
+//         );
+//       }
+//     }
+
+
+//     // =========================================================
+//     // STEP 4:
+//     // REVERSE OLD ITEM LEDGER ROWS
+//     // =========================================================
+
+//     for (const old of oldItems) {
+
+//       await reverseItemLedger({
+//         connection,
+
+//         itemId:
+//           old.Item_Id,
+
+//         txnType:
+//           "Sale",
+
+//         referenceId:
+//           old.id,
+//       });
+//     }
+
+
+//     // =========================================================
+//     // STEP 5:
+//     // DELETE OLD SALE ITEMS
+//     // =========================================================
+
+//     await connection.query(
+//       `
+//     DELETE FROM add_sale_items
+//     WHERE Sale_Id = ?
+//   `,
+//       [saleId]
+//     );
+
+
+//     // =========================================================
+//     // STEP 6:
+//     // INSERT FRESH SALE ITEMS
+//     // =========================================================
+
+//     for (const line of resolvedLines) {
+
+//       const [saleTax] =
+//         await connection.query(
+//           `
+//         SELECT Tax_Type
+//         FROM add_sale_items
+//         WHERE Item_Id = ?
+//         ORDER BY id DESC
+//         LIMIT 1
+//       `,
+//           [line.Item_Id]
+//         );
+
+
+//       const safeTaxType =
+//         line.Tax_Type ||
+//         saleTax[0]?.Tax_Type ||
+//         "None";
+
+
+//       const [insertRes] =
+//         await connection.execute(
+//           `
+//         INSERT INTO add_sale_items
+//         (
+//           Sale_Id,
+//           Item_Id,
+
+//           Quantity,
+//           Free_Quantity,
+
+//           Primary_Unit_Snapshot,
+//           Secondary_Unit_Snapshot,
+//           Selected_Unit,
+//           MRP,
+//           Discount_On_MRP_For_Sale_Percentage,
+
+//           Sale_Price,
+
+//           Discount_On_Sale_Price,
+//           Discount_Type_On_Sale_Price,
+
+//           Tax_Type,
+//           Tax_Amount,
+//           Amount,
+
+//           created_at,
+//           updated_at
+//         )
+//         VALUES (
+//           ?, ?,
+//           ?,?,
+//           ?, ?, ?,
+//           ?,
+//           ?, ?,
+//           ?, ?, ?,?,?,
+//           NOW(), NOW()
+//         )
+//       `,
+//           [
+//             saleId,
+//             line.Item_Id,
+
+//             normalizeNumber(
+//               line.Quantity
+//             ) ?? 0,
+
+//             line.Free_Quantity > 0 ? Number(line.Free_Quantity) : null,
+//             //normalizeNumber(line.Free_Quantity) ?? null,
+//             line.snapshot.Primary_Unit_Snapshot,
+//             line.snapshot.Secondary_Unit_Snapshot,
+//             line.resolvedSelectedUnit,
+//             // line.Primary_Unit_Snapshot,
+//             // line.Secondary_Unit_Snapshot,
+//             // line.Selected_Unit,
+//             normalizeNumber(
+//               line.MRP
+//             ),
+//             normalizeNumber(
+//               line.Discount_On_MRP_For_Sale_Percentage),
+
+//             normalizeNumber(
+//               line.Sale_Price
+//             ) ?? 0,
+
+//             cleanDiscount(
+//               line.Discount_On_Sale_Price
+//             ),
+
+//             cleanValue(
+//               line.Discount_Type_On_Sale_Price
+//             ),
+
+//             cleanValue(
+//               safeTaxType
+//             ),
+
+//             normalizeNumber(
+//               line.Tax_Amount
+//             ) ?? 0,
+
+//             normalizeNumber(
+//               line.Amount
+//             ) ?? 0,
+//           ]
+//         );
+
+
+//       const id =
+//         insertRes.insertId;
+
+//       const newId =
+//         "SIT" +
+//         id.toString().padStart(3, "0");
+
+
+//       await connection.execute(
+//         `
+//       UPDATE add_sale_items
+//       SET Sale_Items_Id = ?
+//       WHERE id = ?
+//     `,
+//         [
+//           newId,
+//           id,
+//         ]
+//       );
+//       await connection.execute(
+//         `
+//   UPDATE add_item
+//   SET
+//     Item_Unit = ?,
+//     Primary_Unit = ?,
+//     Secondary_Unit = ?
+//   WHERE Item_Id = ?
+//   `,
+//         [
+//           line.resolvedSelectedUnit || null,
+//           line.snapshot.Primary_Unit_Snapshot || null,
+//           line.snapshot.Secondary_Unit_Snapshot || null,
+//           line.Item_Id,
+//         ]
+//       );
+//       await syncUnitIdsForItem(connection, line.Item_Id);
+
+//       await syncUnitIdsForSaleItem(connection, {
+//         saleItemRowId: id,
+//         Primary_Unit_Snapshot: line.snapshot.Primary_Unit_Snapshot,
+//         Secondary_Unit_Snapshot: line.snapshot.Secondary_Unit_Snapshot,
+//         Selected_Unit: line.resolvedSelectedUnit,
+//       });
+
+//       // =====================================================
+//       // ITEM LEDGER
+//       //
+//       // Use BASE quantity, not transaction quantity.
+//       //
+//       // 500 gm => Stock_Delta 0.5 Kg
+//       // =====================================================
+
+
+//       await recordItemLedger({
+//         connection,
+//         itemId: line.Item_Id,
+//         txnType: "Sale",
+//         referenceId: id,
+//         billId: saleId,
+//         //billNumber: Invoice_Number,
+//         billNumber: invoiceNumber,
+//         partyName: Party_Name,
+//         quantity: normalizeNumber(line.Quantity) ?? 0,    // user-entered: e.g. 500
+//         freeQuantity: line.Free_Quantity > 0 ? Number(line.Free_Quantity) : null,
+//         //freeQuantity: normalizeNumber(line.Free_Quantity) ?? null,
+//         selectedUnit: line.resolvedSelectedUnit,               // 🔹 e.g. "Gm"
+//         baseQty: line.Stock_Delta,                         // 🔹 normalized: e.g. 0.5
+//         rate: normalizeNumber(line.Sale_Price) ?? null,
+//         txnDate: Invoice_Date,
+//       })
+//     }
+
+//     await connection.commit();
+
+//     return res.json({ success: true, message: "Sale updated successfully" });
+//   } catch (err) {
+//     if (connection) await connection.rollback();
+//     next(err);
+//   } finally {
+//     if (connection) connection.release();
+//   }
+// };
+//2
 const editSale = async (req, res, next) => {
   let connection;
   try {
@@ -3213,7 +6281,15 @@ const editSale = async (req, res, next) => {
       Phone_Number,        // ← add
       Billing_Address,     // ← add
       Invoice_Date,
+      Delivery_Date,
       State_Of_Supply,
+
+
+      Tax_Type,
+      Making_Charges_Percentage,
+      Making_Charges_Amount,
+      Huid_Charges_Amount,
+      Huid_Tax_Type,
       Transaction_Discount_Percentage,
       Transaction_Discount_Amount,
       Total_Amount,
@@ -3223,6 +6299,7 @@ const editSale = async (req, res, next) => {
       //Reference_Number,
       splits,   // 🔹 replaces single Payment_Type / Bank_Account_Id
       items,
+      exchanges,
       // Terms & Conditions
       Terms_Conditions_Id,
       Terms_Conditions_Description
@@ -3267,6 +6344,45 @@ const editSale = async (req, res, next) => {
     }
     const totalAmount = Number(Total_Amount) || 0;
     const roundOffValue = Number(Round_Off) || 0
+
+// =========================================
+// EXCHANGE ROWS
+// =========================================
+
+const validExchanges = (exchanges || [])
+  .filter((item) => item.Item_Name?.trim())
+  .map((item) => ({
+    Item_Name: item.Item_Name.trim(),
+    Quantity: Number(item.Quantity) || 0,
+    Rate: Number(item.Rate) || 0,
+    Amount: Number(item.Amount) || 0,
+  }));
+
+for (const exchange of validExchanges) {
+  if (
+    exchange.Quantity <= 0 ||
+    exchange.Rate < 0 ||
+    exchange.Amount < 0
+  ) {
+    await connection.rollback();
+
+    return res.status(400).json({
+      success: false,
+      message: `Invalid exchange details for ${exchange.Item_Name}.`,
+    });
+  }
+}
+
+const totalExchangeAmount = validExchanges.reduce(
+  (sum, item) => sum + item.Amount,
+  0
+);
+
+const netPayable = Math.max(
+  0,
+  totalAmount - totalExchangeAmount
+);
+
     let validSplits = [];
 
     if (totalAmount > 0) {
@@ -3315,16 +6431,26 @@ const editSale = async (req, res, next) => {
       (sum, split) => sum + (Number(split.Amount) || 0),
       0
     );
-    const balanceDue = totalAmount - totalReceived;
-
+    //const balanceDue = totalAmount - totalReceived;
+const balanceDue = Math.max(0, netPayable - totalReceived);
     // 🔹 received cannot exceed total
-    if (totalReceived > totalAmount) {
-      await connection.rollback();
-      return res.status(400).json({
-        success: false,
-        message: "Received amount should be less than or equal to Total Amount",
-      });
-    }
+    // if (totalReceived > totalAmount) {
+    //   await connection.rollback();
+    //   return res.status(400).json({
+    //     success: false,
+    //     message: "Received amount should be less than or equal to Total Amount",
+    //   });
+    // }
+
+    if (totalReceived > netPayable) {
+  await connection.rollback();
+
+  return res.status(400).json({
+    success: false,
+    message:
+      "Received amount should be less than or equal to Net Payable",
+  });
+}
 
     // 🔹 validate splits
     if (totalReceived > 0) {
@@ -3336,53 +6462,6 @@ const editSale = async (req, res, next) => {
       }
     }
 
-
-
-    // =========================================================
-    // RESOLVE PARTY — EDIT SALE
-    // =========================================================
-    //
-    // EDIT SALE RULE:
-    //
-    // Party_Name is always mandatory because even an anonymous
-    // cash invoice already comes back as:
-    //
-    // Party_Name = "Cash Sale"
-    //
-    // ---------------------------------------------------------
-    //
-    // SPECIAL "Cash Sale" PARTY:
-    //
-    // add_party:
-    //   ❌ NEVER update Billing_Name
-    //   ❌ NEVER update Phone_Number
-    //   ❌ NEVER update GSTIN
-    //   ❌ NEVER create/update Billing_Address
-    //
-    // add_sale:
-    //   ✅ Billing_Name is invoice-specific
-    //   ✅ Phone_Number is invoice-specific
-    //   ✅ Billing_Address is invoice-specific
-    //
-    // ---------------------------------------------------------
-    //
-    // NORMAL PARTY:
-    //
-    // If party doesn't exist:
-    //   → create master
-    //   → initialize Billing_Name
-    //   → initialize Phone_Number
-    //   → initialize first Billing_Address
-    //
-    // If party exists:
-    //   → initialize Billing_Name only if master blank
-    //   → initialize Phone_Number only if master blank
-    //   → initialize Billing_Address only if none exists
-    //
-    // But add_sale ALWAYS receives the current invoice values.
-    //
-    // GSTIN is readonly in Sale Edit and is NEVER updated here.
-    // =========================================================
 
 
     const partyName = Party_Name?.trim();
@@ -3698,6 +6777,7 @@ const editSale = async (req, res, next) => {
       transactionDiscountPercentage !== null &&
       transactionDiscountPercentage > 100
     ) {
+      await connection.rollback();
       return res.status(400).json({
         success: false,
         message: "Transaction discount percentage cannot be greater than 100%",
@@ -3733,9 +6813,6 @@ const editSale = async (req, res, next) => {
       [saleId]
     );
 
-    // const oldInvoiceNumber = String(
-    //   oldSaleRows[0]?.Invoice_Number || ""
-    // ).trim();
 
     const oldInvoicePrefix =
       String(
@@ -3987,8 +7064,13 @@ const editSale = async (req, res, next) => {
       Invoice_Number_Value = ?,
 
       Invoice_Date = ?,
+      Delivery_Date=?,
       State_Of_Supply = ?,
-
+     Tax_Type=?,
+    Making_Charges_Percentage=?,
+    Making_Charges_Amount=?,
+    Huid_Charges_Amount=?,
+    Huid_Tax_Type=?,
       Transaction_Discount_Percentage = ?,
       Transaction_Discount_Amount = ?,
 
@@ -4017,7 +7099,13 @@ const editSale = async (req, res, next) => {
         invoiceNumberValue,
 
         Invoice_Date,
+        Delivery_Date || null,
         cleanValue(State_Of_Supply),
+        cleanValue(Tax_Type) || "None",
+        normalizeNumber(Making_Charges_Percentage),
+        normalizeNumber(Making_Charges_Amount) ?? 0,
+        normalizeNumber(Huid_Charges_Amount) ?? 0,
+        cleanValue(Huid_Tax_Type) || "None",
 
         cleanTransactionDiscountPercentage,
         cleanTransactionDiscountAmount,
@@ -4049,6 +7137,43 @@ const editSale = async (req, res, next) => {
         saleId,
       ]
     );
+
+
+// =========================================
+// UPDATE SALE EXCHANGES
+// =========================================
+
+// Remove previously saved exchange rows
+await connection.execute(
+  `DELETE FROM add_sale_exchanges
+   WHERE Sale_Id = ?`,
+  [saleId]
+);
+
+// Insert the latest exchange rows
+for (const exchange of validExchanges) {
+  await connection.execute(
+    `INSERT INTO add_sale_exchanges
+    (
+      Sale_Id,
+      Item_Name,
+      Quantity,
+      Rate,
+      Amount,
+      created_at,
+      updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, NOW(), NOW())`,
+    [
+      saleId,
+      exchange.Item_Name,
+      exchange.Quantity,
+      exchange.Rate,
+      exchange.Amount,
+    ]
+  );
+}
+
 
     // 🔹 wipe old splits + ledger rows, re-insert fresh ones
     await deletePaymentSplits({
@@ -4105,7 +7230,8 @@ const editSale = async (req, res, next) => {
 
       referenceId: saleIdNumber,
 
-      amount: totalAmount,
+      //amount: totalAmount,
+      amount: netPayable,
 
       txnDate: Invoice_Date,
 
@@ -4116,32 +7242,19 @@ const editSale = async (req, res, next) => {
     });
 
 
-    // =========================================================
-    // OLD SALE ITEMS
-    // =========================================================
 
-    const [oldItems] = await connection.query(
-      `SELECT *
-   FROM add_sale_items
-   WHERE Sale_Id = ?`,
-      [saleId]
-    );
+
 
 
     // =========================================================
-    // STEP 1: RESOLVE ALL NEW SALE LINES
+    // STEP 1: RESOLVE ITEMS
+    // No units, conversion, stock, or item ledger
     // =========================================================
 
     const resolvedLines = [];
 
-    for (const item of items) {
-
-      // -------------------------------------------------------
-      // EMPTY ROW
-      // -------------------------------------------------------
-
+    for (const item of items || []) {
       if (!item.Item_Name?.trim()) {
-
         if ((normalizeNumber(item.Amount) ?? 0) > 0) {
           await connection.rollback();
 
@@ -4154,1001 +7267,253 @@ const editSale = async (req, res, next) => {
         continue;
       }
 
+      const {
+        Item_Id: submittedItemId,
+        Item_Name,
+        Item_HSN,
+        //Item_Category,
+        Quantity,
+        Item_Unit,
+        Sale_Price,
+        Amount,
+      } = item;
 
-      // =======================================================
-      // TRANSACTION SELECTED UNIT
-      //
-      // Frontend Item_Unit = selected transaction unit
-      // add_item.Item_Unit is legacy and remains ""
-      // =======================================================
+      const quantity = normalizeNumber(Quantity) ?? 0;
+      const salePrice = normalizeNumber(Sale_Price) ?? 0;
+      const amount = normalizeNumber(Amount) ?? 0;
+      const selectedUnit = Item_Unit || null;
+      if (quantity <= 0) {
+        await connection.rollback();
 
-      const Selected_Unit = item.Item_Unit?.trim() || null;
-      const cleanFreeQuantity = Number(item.Free_Quantity) > 0
-        ? Number(item.Free_Quantity)
-        : null;
-
-      let Item_Id = item.Item_Id || null;
-
-      let dbItemRow = null;
-
-
-      // =======================================================
-      // FIND ITEM MASTER
-      // =======================================================
-
-      if (Item_Id) {
-
-        const [rows] = await connection.query(
-          `
-        SELECT *
-        FROM add_item
-        WHERE Item_Id = ?
-        LIMIT 1
-      `,
-          [Item_Id]
-        );
-
-        dbItemRow = rows[0] || null;
-
-      } else {
-
-        const [rows] = await connection.query(
-          `
-        SELECT *
-        FROM add_item
-        WHERE TRIM(Item_Name) = TRIM(?)
-        LIMIT 1
-      `,
-          [item.Item_Name]
-        );
-
-        dbItemRow = rows[0] || null;
-
-        Item_Id = dbItemRow?.Item_Id || null;
+        return res.status(400).json({
+          success: false,
+          message: `Invalid quantity for ${Item_Name}.`,
+        });
       }
 
+      // -------------------------------------------------------
+      // FIND EXISTING ITEM MASTER
+      // -------------------------------------------------------
 
-      // These are what THIS sale row will save
-      let stockDelta = 0;
+      let itemRows = [];
 
-      const normalQuantity = normalizeNumber(item.Quantity) ?? 0;
+      if (submittedItemId?.trim()) {
+        [itemRows] = await connection.execute(
+          `SELECT id, Item_Id
+           FROM add_item
+           WHERE Item_Id = ?
+           LIMIT 1`,
+          [submittedItemId.trim()]
+        );
+      }
 
-      //const freeQuantity =normalizeNumber(item.Free_Quantity) ?? 0;
-      const freeQuantity = cleanFreeQuantity ?? 0;
-      const totalQuantity =
-        normalQuantity + freeQuantity;
-      let snapshot = {
-        Primary_Unit_Snapshot: null,
-        Secondary_Unit_Snapshot: null,
-      };
-      let resolvedSelectedUnit =
-        Selected_Unit;
+      // Fallback to item name
+      if (itemRows.length === 0) {
+        [itemRows] = await connection.execute(
+          `SELECT id, Item_Id
+           FROM add_item
+           WHERE TRIM(Item_Name) = TRIM(?)
+           LIMIT 1`,
+          [Item_Name.trim()]
+        );
+      }
 
+      let Item_Id;
 
-      // =======================================================
-      // CASE 1: BRAND-NEW ITEM
-      // =======================================================
+      // -------------------------------------------------------
+      // CASE 1: NEW ITEM
+      // -------------------------------------------------------
 
-      if (!dbItemRow) {
-
-        const [maxRow] = await connection.query(
-          `
-        SELECT
-          MAX(
-            CAST(
-              SUBSTRING(Item_Id, 4)
-              AS UNSIGNED
-            )
-          ) AS maxId
-        FROM add_item
-        WHERE Item_Id LIKE 'ITM%'
-      `
+      if (itemRows.length === 0) {
+        const [maxRows] = await connection.query(
+          `SELECT MAX(
+             CAST(SUBSTRING(Item_Id, 4) AS UNSIGNED)
+           ) AS maxId
+           FROM add_item
+           WHERE Item_Id LIKE 'ITM%'`
         );
 
-        const autoId =
-          (maxRow[0]?.maxId || 0) + 1;
+        const nextId =
+          (Number(maxRows[0]?.maxId) || 0) + 1;
 
         Item_Id =
-          "ITM" +
-          autoId.toString().padStart(3, "0");
-
-
-        // -----------------------------------------------------
-        // FIRST SELECTED UNIT BECOMES PRIMARY
-        //
-        // New item + Kgs:
-        //
-        // Primary = Kgs
-        // Secondary = NULL
-        //
-        // New item + NONE:
-        //
-        // Primary = NULL
-        // -----------------------------------------------------
-
-        const firstPrimaryUnit =
-          Selected_Unit || null;
-
-
-        //stockDelta =normalizeNumber(item.Quantity) ?? 0;
-        stockDelta = totalQuantity;
-
-
-        snapshot = {
-          Primary_Unit_Snapshot:
-            firstPrimaryUnit,
-
-          Secondary_Unit_Snapshot:
-            null,
-        };
-
+          "ITM" + nextId.toString().padStart(3, "0");
 
         await connection.execute(
-          `
-        INSERT INTO add_item
-        (
-          Item_Id,
-          Item_Name,
-          Item_Category,
-          Item_HSN,
-
-          Item_Unit,
-           
-          Primary_Unit,
-          Secondary_Unit,
-          Conversion_Rate,
-           Sale_Price,
-
-          Stock_Quantity,
-
-          created_at,
-          updated_at
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?,?, NOW(), NOW())
-      `,
+          `INSERT INTO add_item
+           (
+             Item_Id,
+             Item_Name,
+             Item_Category,
+             Item_HSN,
+             Sale_Price,
+             created_at,
+             updated_at
+           )
+           VALUES (?, ?, ?, ?, ?, NOW(), NOW())`,
           [
             Item_Id,
-
-            item.Item_Name.trim(),
-            item.Item_Category || "",
-            cleanValue(item.Item_HSN),
-
-            // legacy field
-            "",
-
-            firstPrimaryUnit,
+            Item_Name.trim(),
             null,
-            null,
-            normalizeNumber(item.Sale_Price) ?? null,
-            // SALE = stock OUT
-            -stockDelta,
+            //cleanValue(Item_Category) || "",
+            cleanValue(Item_HSN) || "",
+            salePrice,
           ]
         );
-
-
-        dbItemRow = {
-          Item_Id,
-
-          Item_HSN:
-            item.Item_HSN,
-
-          Item_Category:
-            item.Item_Category || "",
-
-          Primary_Unit:
-            firstPrimaryUnit,
-
-          Secondary_Unit:
-            null,
-
-          Conversion_Rate:
-            null,
-        };
       }
 
-
-      // =======================================================
+      // -------------------------------------------------------
       // CASE 2: EXISTING ITEM
-      // =======================================================
+      // -------------------------------------------------------
 
       else {
-        let firstUnitAssigned = false;
-        // =====================================================
-        // ⭐ IMPORTANT CASE:
-        // EXISTING MASTER HAS NO PRIMARY YET
-        //
-        // Master:
-        // Primary = NULL
-        //
-        // User edits sale and selects Kgs
-        //
-        // => Kgs becomes FIRST PRIMARY UNIT
-        // =====================================================
+        Item_Id = itemRows[0].Item_Id;
 
-        if (
-          !dbItemRow.Primary_Unit &&
-          Selected_Unit
-        ) {
+        if (!Item_Id) {
+          await connection.rollback();
 
-          await connection.query(
-            `
-          UPDATE add_item
-          SET
-            Primary_Unit = ?,
-            Secondary_Unit = NULL,
-            Conversion_Rate = NULL,
-            Item_Unit = '',
-            updated_at = NOW()
-          WHERE Item_Id = ?
-        `,
-            [
-              Selected_Unit,
-              Item_Id,
-            ]
-          );
-
-
-          // IMPORTANT:
-          // Keep our in-memory master synchronized
-
-          dbItemRow.Primary_Unit = Selected_Unit;
-
-          dbItemRow.Secondary_Unit = null;
-
-          dbItemRow.Conversion_Rate = null;
-          firstUnitAssigned = true;
-
-
+          return res.status(400).json({
+            success: false,
+            message: `Existing item has no Item ID: ${Item_Name}.`,
+          });
         }
 
-
-        // =====================================================
-        // FIND THIS ITEM'S OLD SALE LINE
-        // =====================================================
-
-        const oldSaleLine =
-          oldItems.find(
-            (old) =>
-              String(old.Item_Id) ===
-              String(Item_Id)
-          );
-
-
-        const oldPrimary =
-          oldSaleLine?.Primary_Unit_Snapshot ||
-          null;
-
-        const oldSecondary =
-          oldSaleLine?.Secondary_Unit_Snapshot ||
-          null;
-
-        const oldSelected =
-          oldSaleLine?.Selected_Unit ||
-          null;
-
-
-        // =====================================================
-        // OLD TRANSACTION ACTUALLY USED OLD SECONDARY?
-        // =====================================================
-
-        const oldUsedSecondary =
-          !!(
-            oldSaleLine &&
-            oldSecondary &&
-            oldSelected === oldSecondary
-          );
-
-
-        // =====================================================
-        // UNIT RESOLUTION
-        // =====================================================
-        if (firstUnitAssigned) {
-
-          //stockDelta =normalizeNumber(item.Quantity) ?? 0;
-          stockDelta = totalQuantity;
-          snapshot = {
-            Primary_Unit_Snapshot:
-              dbItemRow.Primary_Unit,
-
-            Secondary_Unit_Snapshot:
-              dbItemRow.Secondary_Unit,
-          };
-
-          resolvedSelectedUnit =
-            dbItemRow.Primary_Unit;
-        }
-        else if (oldUsedSecondary) {
-
-          // ---------------------------------------------------
-          // Historical secondary transaction
-          //
-          // Example:
-          //
-          // Old:
-          // KG / GM
-          // Selected GM
-          //
-          // Master now:
-          // KG / BOX
-          //
-          // Keep transaction KG / GM
-          // ---------------------------------------------------
-
-          // snapshot = {
-          //   Primary_Unit:
-          //     oldPrimary,
-
-          //   Secondary_Unit:
-          //     oldSecondary,
-          // };
-          snapshot = {
-            Primary_Unit_Snapshot:
-              oldPrimary,
-
-            Secondary_Unit_Snapshot:
-              oldSecondary,
-          };
-
-
-          resolvedSelectedUnit =
-            Selected_Unit ||
-            oldSelected;
-
-
-          //const quantity =normalizeNumber(item.Quantity) ?? 0;
-          const quantity = totalQuantity;
-
-          // ---------------------------------------------------
-          // Need conversion corresponding to old unit pair.
-          // ---------------------------------------------------
-
-          if (
-            resolvedSelectedUnit ===
-            oldSecondary
-          ) {
-
-            // const [[conversion]] =
-            //   await connection.query(
-            //     `
-            //   SELECT Conversion_Rate
-            //   FROM item_unit_conversions
-            //   WHERE  Primary_Unit = ?
-            //     AND Secondary_Unit = ?
-            //   ORDER BY id DESC
-            //   LIMIT 1
-            // `,
-            //     [
-
-            //       oldPrimary,
-            //       oldSecondary,
-            //     ]
-            //   );
-
-
-            // const conversionRate =
-            //   Number(
-            //     conversion?.Conversion_Rate
-            //   );
-
-
-            // if (
-            //   !Number.isFinite(conversionRate) ||
-            //   conversionRate <= 0
-            // ) {
-
-            //   await connection.rollback();
-
-            //   return res.status(400).json({
-            //     success: false,
-            //     message:
-            //       `Conversion rate not found for ` +
-            //       `"${oldPrimary}" to "${oldSecondary}" ` +
-            //       `for item "${item.Item_Name}".`,
-            //   });
-            // }
-            const conversionRate =
-              Number(dbItemRow?.Conversion_Rate) || 0;
-
-            if (conversionRate <= 0) {
-              await connection.rollback();
-
-              return res.status(400).json({
-                success: false,
-                message:
-                  `Conversion rate not found for ` +
-                  `"${oldPrimary}" to "${oldSecondary}" ` +
-                  `for item "${item.Item_Name}".`,
-              });
-            }
-
-
-            stockDelta = quantity / conversionRate;
-
-          } else {
-
-            // Selected primary
-            stockDelta =
-              quantity;
-          }
-        }
-
-
-        // =====================================================
-        // NORMAL CASE:
-        // USE CURRENT ITEM MASTER
-        // =====================================================
-
-        else {
-
-          const resolved =
-            resolveUnitAndStockDelta({
-              dbItemRow,
-
-              Selected_Unit:
-                Selected_Unit,
-
-              //Quantity:item.Quantity,
-              Quantity: totalQuantity,
-            });
-
-
-          stockDelta =
-            resolved.stockDelta;
-
-          snapshot =
-            resolved.snapshot;
-
-          resolvedSelectedUnit =
-            resolved.resolvedSelectedUnit;
-        }
-
-
-        // =====================================================
-        // UPDATE SAFE ITEM MASTER FIELDS
-        // =====================================================
-
-        const updates = [];
-        const params = [];
-
-
-        if (
-          item.Item_HSN &&
-          item.Item_HSN !==
-          dbItemRow.Item_HSN
-        ) {
-
-          updates.push(
-            "Item_HSN = ?"
-          );
-
-          params.push(
-            item.Item_HSN
-          );
-        }
-
-
-        if (
-          item.Item_Category !== undefined &&
-          item.Item_Category !==
-          dbItemRow.Item_Category
-        ) {
-
-          updates.push(
-            "Item_Category = ?"
-          );
-
-          params.push(
-            item.Item_Category || ""
-          );
-        }
-        updates.push("Sale_Price = ?");
-        params.push(
-          normalizeNumber(item.Sale_Price) ?? null
+        await connection.execute(
+          `UPDATE add_item
+           SET
+             Item_Name = ?,
+             Item_HSN = ?,
+             Item_Category = ?,
+             Sale_Price = ?,
+             updated_at = NOW()
+           WHERE Item_Id = ?`,
+          [
+            Item_Name.trim(),
+            cleanValue(Item_HSN) || "",
+            null,
+            //cleanValue(Item_Category) || "",
+            salePrice,
+            Item_Id,
+          ]
         );
-
-
-        if (updates.length > 0) {
-
-          params.push(Item_Id);
-
-          await connection.query(
-            `
-          UPDATE add_item
-          SET
-            ${updates.join(", ")},
-            updated_at = NOW()
-          WHERE Item_Id = ?
-        `,
-            params
-          );
-        }
       }
 
-
-      // =======================================================
-      // STORE RESOLVED TRANSACTION LINE
-      // =======================================================
+      // -------------------------------------------------------
+      // STORE SALE LINE
+      // -------------------------------------------------------
 
       resolvedLines.push({
-        ...item,
-
         Item_Id,
-
-        Stock_Delta: Number(stockDelta),
-
-        snapshot,
-
-        resolvedSelectedUnit,
+        Quantity: quantity,
+        Selected_Unit: selectedUnit,
+        Sale_Price: salePrice,
+        Amount: amount,
       });
     }
 
-
     // =========================================================
-    // STEP 2:
-    // CALCULATE OLD BASE QUANTITY PER ITEM
-    //
-    // IMPORTANT:
-    // Raw sale Quantity cannot be compared anymore.
-    //
-    // 500 gm != 500 Kg
-    //
-    // We need normalized/base quantities.
+    // STEP 2: DELETE OLD SALE ITEMS ONCE
     // =========================================================
 
-    const oldBaseQtyByItem = new Map();
-
-
+    
     // =========================================================
-    // STEP 2:
-    // GET OLD BASE QUANTITY PER ITEM
-    //
-    // Priority:
-    // 1. item_ledger.Base_Qty  ← preferred / exact value
-    // 2. Snapshot + conversion  ← fallback for old/missing ledger
+    // STEP 2: REVERSE OLD ITEM LEDGER RECORDS
     // =========================================================
 
-    for (const old of oldItems) {
-
-      // =======================================================
-      // HISTORICAL UNIT SNAPSHOT
-      // =======================================================
-
-      const oldPrimary = old.Primary_Unit_Snapshot || null;
-
-      const oldSecondary = old.Secondary_Unit_Snapshot || null;
-
-      const oldSelected = old.Selected_Unit || null;
-
-
-      // =======================================================
-      // FIRST: TRY ITEM LEDGER
-      // =======================================================
-
-      const [[ledgerRow]] = await connection.query(
-        `
-    SELECT Base_Qty
-    FROM item_ledger
-    WHERE Item_Id = ?
-      AND Txn_Type = 'Sale'
-      AND Source_Id = ?
-    LIMIT 1
-    `,
-        [
-          old.Item_Id,
-          old.id,
-        ]
-      );
-
-
-      let oldBaseQty;
-
-
-      // =======================================================
-      // CASE 1:
-      // LEDGER EXISTS
-      //
-      // Use the exact Base_Qty that was originally applied
-      // to add_item.Stock_Quantity.
-      // =======================================================
-
-      if (ledgerRow) {
-
-        oldBaseQty =
-          Number(ledgerRow.Base_Qty) || 0;
-      }
-
-
-      // =======================================================
-      // CASE 2:
-      // LEDGER DOES NOT EXIST
-      //
-      // Fallback using historical snapshot + conversion.
-      // =======================================================
-
-      else {
-
-        // const rawQty =
-        //   Number(old.Quantity) || 0;
-
-        // oldBaseQty = rawQty;
-        const normalQty =
-          Number(old.Quantity) || 0;
-
-        const freeQty =
-          Number(old.Free_Quantity) || 0;
-
-        const rawQty =
-          normalQty + freeQty;
-
-        oldBaseQty = rawQty;
-
-
-        // -------------------------------------------------------
-        // If the old transaction used the secondary unit,
-        // convert it into the primary unit.
-        //
-        // Example:
-        //
-        // Primary   = Kg
-        // Secondary = Gm
-        // Quantity  = 500
-        //
-        // Base_Qty = 500 / 1000 = 0.5 Kg
-        // -------------------------------------------------------
-
-        if (
-          oldPrimary &&
-          oldSecondary &&
-          oldSelected === oldSecondary
-        ) {
-
-
-          const [[itemMaster]] =
-            await connection.query(
-              `
-    SELECT Conversion_Rate
-    FROM add_item
-    WHERE Item_Id = ?
-    LIMIT 1
-    `,
-              [old.Item_Id]
-            );
-
-          // const conversionRate =
-          //   Number(
-          //     conversion?.Conversion_Rate
-          //   );
-          const conversionRate =
-            Number(itemMaster?.Conversion_Rate) || 0;
-
-
-          if (
-            Number.isFinite(conversionRate) &&
-            conversionRate > 0
-          ) {
-
-            oldBaseQty =
-              rawQty / conversionRate;
-          }
-
-          // If conversion is missing/invalid,
-          // keep rawQty as fallback instead of throwing.
-        }
-      }
-
-
-      // =======================================================
-      // ACCUMULATE BY ITEM
-      //
-      // Same item can occur multiple times in one sale.
-      // =======================================================
-
-      oldBaseQtyByItem.set(
-        old.Item_Id,
-
-        (
-          oldBaseQtyByItem.get(
-            old.Item_Id
-          ) || 0
-        ) + oldBaseQty
-      );
-    }
-
-    // =========================================================
-    // NEW BASE QUANTITY PER ITEM
-    // =========================================================
-
-    const newBaseQtyByItem = new Map();
-
-
-    for (const line of resolvedLines) {
-
-      newBaseQtyByItem.set(
-        line.Item_Id,
-
-        (
-          newBaseQtyByItem.get(
-            line.Item_Id
-          ) || 0
-        ) +
-        Number(line.Stock_Delta || 0)
-      );
-    }
-
-
-    // =========================================================
-    // STEP 3:
-    // APPLY NET STOCK DIFFERENCE
-    //
-    // Sale = OUT
-    //
-    // More sold => subtract more
-    // Less sold => restore stock
-    // =========================================================
-
-    const allItemIds =
-      new Set([
-        ...newBaseQtyByItem.keys(),
-        ...oldBaseQtyByItem.keys(),
-      ]);
-
-
-    for (const itemId of allItemIds) {
-
-      const newQty =
-        newBaseQtyByItem.get(itemId) || 0;
-
-      const oldQty =
-        oldBaseQtyByItem.get(itemId) || 0;
-
-
-      const diff =
-        newQty - oldQty;
-
-
-      if (diff !== 0) {
-
-        await connection.query(
-          `
-        UPDATE add_item
-        SET
-          Stock_Quantity =
-            Stock_Quantity - ?,
-
-          updated_at = NOW()
-
-        WHERE Item_Id = ?
-      `,
-          [
-            diff,
-            itemId,
-          ]
-        );
-      }
-    }
-
-
-    // =========================================================
-    // STEP 4:
-    // REVERSE OLD ITEM LEDGER ROWS
-    // =========================================================
-
-    for (const old of oldItems) {
-
-      await reverseItemLedger({
-        connection,
-
-        itemId:
-          old.Item_Id,
-
-        txnType:
-          "Sale",
-
-        referenceId:
-          old.id,
-      });
-    }
-
-
-    // =========================================================
-    // STEP 5:
-    // DELETE OLD SALE ITEMS
-    // =========================================================
-
-    await connection.query(
+    const [oldSaleItems] = await connection.execute(
       `
-    DELETE FROM add_sale_items
-    WHERE Sale_Id = ?
-  `,
+        SELECT id, Item_Id
+        FROM add_sale_items
+        WHERE Sale_Id = ?
+      `,
       [saleId]
     );
 
+    for (const oldItem of oldSaleItems) {
+      await reverseItemLedger({
+        connection,
+        itemId: oldItem.Item_Id,
+        txnType: "Sale",
+        referenceId: oldItem.id,
+      });
+    }
 
     // =========================================================
-    // STEP 6:
-    // INSERT FRESH SALE ITEMS
+    // STEP 3: DELETE OLD SALE ITEMS
     // =========================================================
+
+    await connection.execute(
+      `
+        DELETE FROM add_sale_items
+        WHERE Sale_Id = ?
+      `,
+      [saleId]
+    );
+
+    // =========================================================
+    // STEP 3: INSERT UPDATED SALE ITEMS
+    // =========================================================
+
 
     for (const line of resolvedLines) {
-
-      const [saleTax] =
-        await connection.query(
-          `
-        SELECT Tax_Type
-        FROM add_sale_items
-        WHERE Item_Id = ?
-        ORDER BY id DESC
-        LIMIT 1
-      `,
-          [line.Item_Id]
-        );
-
-
-      const safeTaxType =
-        line.Tax_Type ||
-        saleTax[0]?.Tax_Type ||
-        "None";
-
-
-      const [insertRes] =
-        await connection.execute(
-          `
-        INSERT INTO add_sale_items
-        (
-          Sale_Id,
-          Item_Id,
-
-          Quantity,
-          Free_Quantity,
-
-          Primary_Unit_Snapshot,
-          Secondary_Unit_Snapshot,
-          Selected_Unit,
-          MRP,
-          Discount_On_MRP_For_Sale_Percentage,
-
-          Sale_Price,
-
-          Discount_On_Sale_Price,
-          Discount_Type_On_Sale_Price,
-
-          Tax_Type,
-          Tax_Amount,
-          Amount,
-
-          created_at,
-          updated_at
-        )
-        VALUES (
-          ?, ?,
-          ?,?,
-          ?, ?, ?,
-          ?,
-          ?, ?,
-          ?, ?, ?,?,?,
-          NOW(), NOW()
-        )
-      `,
-          [
-            saleId,
-            line.Item_Id,
-
-            normalizeNumber(
-              line.Quantity
-            ) ?? 0,
-
-            line.Free_Quantity > 0 ? Number(line.Free_Quantity) : null,
-            //normalizeNumber(line.Free_Quantity) ?? null,
-            line.snapshot.Primary_Unit_Snapshot,
-            line.snapshot.Secondary_Unit_Snapshot,
-            line.resolvedSelectedUnit,
-            // line.Primary_Unit_Snapshot,
-            // line.Secondary_Unit_Snapshot,
-            // line.Selected_Unit,
-            normalizeNumber(
-              line.MRP
-            ),
-            normalizeNumber(
-              line.Discount_On_MRP_For_Sale_Percentage),
-
-            normalizeNumber(
-              line.Sale_Price
-            ) ?? 0,
-
-            cleanDiscount(
-              line.Discount_On_Sale_Price
-            ),
-
-            cleanValue(
-              line.Discount_Type_On_Sale_Price
-            ),
-
-            cleanValue(
-              safeTaxType
-            ),
-
-            normalizeNumber(
-              line.Tax_Amount
-            ) ?? 0,
-
-            normalizeNumber(
-              line.Amount
-            ) ?? 0,
-          ]
-        );
-
-
-      const id =
-        insertRes.insertId;
-
-      const newId =
-        "SIT" +
-        id.toString().padStart(3, "0");
-
-
-      await connection.execute(
-        `
-      UPDATE add_sale_items
-      SET Sale_Items_Id = ?
-      WHERE id = ?
-    `,
+      const [saleItemResult] = await connection.execute(
+        `INSERT INTO add_sale_items
+    (
+      Sale_Id,
+      Item_Id,
+      Quantity,
+      Sale_Price,
+      Amount,
+      Selected_Unit,
+      created_at,
+      updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())`,
         [
-          newId,
-          id,
-        ]
-      );
-      await connection.execute(
-        `
-  UPDATE add_item
-  SET
-    Item_Unit = ?,
-    Primary_Unit = ?,
-    Secondary_Unit = ?
-  WHERE Item_Id = ?
-  `,
-        [
-          line.resolvedSelectedUnit || null,
-          line.snapshot.Primary_Unit_Snapshot || null,
-          line.snapshot.Secondary_Unit_Snapshot || null,
+          saleId,
           line.Item_Id,
+          line.Quantity,
+          line.Sale_Price,
+          line.Amount,
+          line.Selected_Unit || null,
         ]
       );
-      await syncUnitIdsForItem(connection, line.Item_Id);
 
+      const saleItemIdNum = saleItemResult.insertId;
+
+      const newSaleItemId =
+        "SIT" + saleItemIdNum.toString().padStart(3, "0");
+
+      await connection.execute(
+        `UPDATE add_sale_items
+     SET Sale_Items_Id = ?
+     WHERE id = ?`,
+        [newSaleItemId, saleItemIdNum]
+      );
+
+      // Synchronize Selected_Unit ID
       await syncUnitIdsForSaleItem(connection, {
-        saleItemRowId: id,
-        Primary_Unit_Snapshot: line.snapshot.Primary_Unit_Snapshot,
-        Secondary_Unit_Snapshot: line.snapshot.Secondary_Unit_Snapshot,
-        Selected_Unit: line.resolvedSelectedUnit,
+        saleItemRowId: saleItemIdNum,
+        Selected_Unit: line.Selected_Unit || null,
       });
 
-      // =====================================================
-      // ITEM LEDGER
-      //
-      // Use BASE quantity, not transaction quantity.
-      //
-      // 500 gm => Stock_Delta 0.5 Kg
-      // =====================================================
+await recordItemLedger({
+  connection,
+  itemId: line.Item_Id,
+  txnType: "Sale",
+  referenceId: saleItemIdNum,
+  billId: saleId,
+  billNumber: invoiceNumber,
+  partyName: partyName,
+  quantity: line.Quantity,
+   selectedUnit: line.Selected_Unit || null,
+   rate: normalizeNumber(line.Sale_Price) ?? null,
+  txnDate: Invoice_Date,
+});
 
-
-      await recordItemLedger({
-        connection,
-        itemId: line.Item_Id,
-        txnType: "Sale",
-        referenceId: id,
-        billId: saleId,
-        //billNumber: Invoice_Number,
-        billNumber: invoiceNumber,
-        partyName: Party_Name,
-        quantity: normalizeNumber(line.Quantity) ?? 0,    // user-entered: e.g. 500
-        freeQuantity: line.Free_Quantity > 0 ? Number(line.Free_Quantity) : null,
-        //freeQuantity: normalizeNumber(line.Free_Quantity) ?? null,
-        selectedUnit: line.resolvedSelectedUnit,               // 🔹 e.g. "Gm"
-        baseQty: line.Stock_Delta,                         // 🔹 normalized: e.g. 0.5
-        rate: normalizeNumber(line.Sale_Price) ?? null,
-        txnDate: Invoice_Date,
-      })
     }
+
+
 
     await connection.commit();
 
@@ -5160,6 +7525,1970 @@ const editSale = async (req, res, next) => {
     if (connection) connection.release();
   }
 };
+
+// const editSale = async (req, res, next) => {
+//   let connection;
+//   try {
+//     connection = await db.getConnection();
+//     await connection.beginTransaction();
+//     const { Sale_Id: saleId } = req.params;
+
+//     const [existingSale] = await connection.query(
+//       `SELECT *
+//    FROM add_sale
+//    WHERE Sale_Id = ?
+//    LIMIT 1
+//    FOR UPDATE`,
+//       [saleId]
+//     );
+//     if (existingSale.length === 0) {
+//       await connection.rollback();
+
+//       return res.status(404).json({
+//         success: false,
+//         message: "No such Sale found.",
+//       });
+//     }
+//     // IMPORTANT:
+//     // Save old party before changing the sale
+//     const oldPartyId = existingSale[0].Party_Id;
+//     const saleIdNumber = existingSale[0].id;
+
+//     const cleanData = sanitizeObject(req.body);
+//     const validation = saleSchema.safeParse(cleanData);
+//     if (!validation.success) {
+//       await connection.rollback();
+
+//       return res.status(400).json({
+//         success: false,
+//         errors: validation.error.errors,
+//       });
+//     }
+
+//     const {
+//       Party_Name,
+//       Billing_Name,
+//       Invoice_Number,
+//       Invoice_Number_Prefix,
+//       Invoice_Number_Value,
+//       Phone_Number,        // ← add
+//       Billing_Address,     // ← add
+//       Invoice_Date,
+//       Delivery_Date,
+//       State_Of_Supply,
+
+
+//       Tax_Type,
+//       Making_Charges_Percentage,
+//       Making_Charges_Amount,
+//       Huid_Charges_Amount,
+//       Huid_Tax_Type,
+//       Transaction_Discount_Percentage,
+//       Transaction_Discount_Amount,
+//       Total_Amount,
+//       Round_Off,
+//       Total_Received,
+//       Balance_Due,
+//       //Reference_Number,
+//       splits,   // 🔹 replaces single Payment_Type / Bank_Account_Id
+//       items,
+//       // Terms & Conditions
+//       Terms_Conditions_Id,
+//       Terms_Conditions_Description
+//     } = validation.data;
+
+//     //await connection.beginTransaction();
+//     let termsId = null;
+//     let termsDescription = null;
+
+//     if (
+//       Terms_Conditions_Id &&
+//       Terms_Conditions_Description?.trim()
+//     ) {
+//       // Saved template selected and untouched
+//       termsId = Number(Terms_Conditions_Id);
+//       termsDescription =
+//         Terms_Conditions_Description.trim();
+
+//     } else if (Terms_Conditions_Description?.trim()) {
+//       // Custom / edited description
+//       termsId = null;
+//       termsDescription = Terms_Conditions_Description.trim();
+//     }
+//     if (termsId) {
+//       const [[selectedTerm]] = await connection.query(
+//         `SELECT id
+//      FROM terms_conditions
+//      WHERE id = ?
+//        AND Sale_Invoice = 1
+//      LIMIT 1`,
+//         [termsId]
+//       );
+
+//       if (!selectedTerm) {
+//         await connection.rollback();
+
+//         return res.status(400).json({
+//           success: false,
+//           message: "Invalid Terms & Conditions for Sale Invoice.",
+//         });
+//       }
+//     }
+//     const totalAmount = Number(Total_Amount) || 0;
+//     const roundOffValue = Number(Round_Off) || 0
+//     let validSplits = [];
+
+//     if (totalAmount > 0) {
+//       const normalizedSplits = (splits || [])
+//         .filter((split) => {
+//           // Must have payment type
+//           if (!split.Payment_Type) {
+//             return false;
+//           }
+
+//           // Bank must have selected bank account
+//           if (
+//             split.Payment_Type === "Bank" &&
+//             !split.Bank_Account_Id
+//           ) {
+//             return false;
+//           }
+
+//           return true;
+//         })
+//         .map((split) => ({
+//           ...split,
+//           Amount: Number(split.Amount) || 0,
+//         }));
+
+
+//       validSplits = normalizedSplits.filter(
+//         (split, index) => {
+
+//           // FIRST valid payment method:
+//           // always preserve, even ₹0
+//           if (index === 0) {
+//             return true;
+//           }
+
+//           // Every payment after first:
+//           // only preserve positive amount
+//           return split.Amount > 0;
+//         }
+//       );
+//     }
+//     // const totalReceived = Total_Received === "" || Total_Received === undefined
+//     //   ? 0
+//     //   : Number(Total_Received);
+//     const totalReceived = validSplits.reduce(
+//       (sum, split) => sum + (Number(split.Amount) || 0),
+//       0
+//     );
+//     const balanceDue = totalAmount - totalReceived;
+
+//     // 🔹 received cannot exceed total
+//     if (totalReceived > totalAmount) {
+//       await connection.rollback();
+//       return res.status(400).json({
+//         success: false,
+//         message: "Received amount should be less than or equal to Total Amount",
+//       });
+//     }
+
+//     // 🔹 validate splits
+//     if (totalReceived > 0) {
+//       try {
+//         validateSplits(validSplits, totalReceived);
+//       } catch (validationErr) {
+//         await connection.rollback();
+//         return res.status(400).json({ success: false, message: validationErr.message });
+//       }
+//     }
+
+
+
+//     // =========================================================
+//     // RESOLVE PARTY — EDIT SALE
+//     // =========================================================
+//     //
+//     // EDIT SALE RULE:
+//     //
+//     // Party_Name is always mandatory because even an anonymous
+//     // cash invoice already comes back as:
+//     //
+//     // Party_Name = "Cash Sale"
+//     //
+//     // ---------------------------------------------------------
+//     //
+//     // SPECIAL "Cash Sale" PARTY:
+//     //
+//     // add_party:
+//     //   ❌ NEVER update Billing_Name
+//     //   ❌ NEVER update Phone_Number
+//     //   ❌ NEVER update GSTIN
+//     //   ❌ NEVER create/update Billing_Address
+//     //
+//     // add_sale:
+//     //   ✅ Billing_Name is invoice-specific
+//     //   ✅ Phone_Number is invoice-specific
+//     //   ✅ Billing_Address is invoice-specific
+//     //
+//     // ---------------------------------------------------------
+//     //
+//     // NORMAL PARTY:
+//     //
+//     // If party doesn't exist:
+//     //   → create master
+//     //   → initialize Billing_Name
+//     //   → initialize Phone_Number
+//     //   → initialize first Billing_Address
+//     //
+//     // If party exists:
+//     //   → initialize Billing_Name only if master blank
+//     //   → initialize Phone_Number only if master blank
+//     //   → initialize Billing_Address only if none exists
+//     //
+//     // But add_sale ALWAYS receives the current invoice values.
+//     //
+//     // GSTIN is readonly in Sale Edit and is NEVER updated here.
+//     // =========================================================
+
+
+//     const partyName = Party_Name?.trim();
+
+//     if (!partyName) {
+//       await connection.rollback();
+
+//       return res.status(400).json({
+//         success: false,
+//         message: "Party name is required.",
+//       });
+//     }
+
+
+//     // =========================================================
+//     // IDENTIFY SPECIAL CASH SALE PARTY
+//     // =========================================================
+
+//     const isCashSaleParty =
+//       partyName.toLowerCase() === "cash sale";
+
+
+//     // =========================================================
+//     // FIND PARTY
+//     // =========================================================
+
+//     const [partyRows] = await connection.query(
+//       `SELECT *
+//    FROM add_party
+//    WHERE TRIM(Party_Name) = TRIM(?)
+//    LIMIT 1`,
+//       [partyName]
+//     );
+
+//     let Party_Id;
+
+
+//     // =========================================================
+//     // CASE 1: PARTY DOES NOT EXIST
+//     // =========================================================
+
+//     if (partyRows.length === 0) {
+
+//       // =======================================================
+//       // A. SPECIAL CASH SALE PARTY DOESN'T EXIST
+//       // =======================================================
+//       //
+//       // Normally Cash Sale should already exist.
+//       //
+//       // If somehow missing, recreate ONLY the system party.
+//       // Customer details still do NOT belong in its master.
+//       // =======================================================
+
+//       if (isCashSaleParty) {
+
+//         const [partyResult] = await connection.execute(
+//           `INSERT INTO add_party
+//        (
+//          Party_Name,
+//          created_at,
+//          updated_at
+//        )
+//        VALUES (?, NOW(), NOW())`,
+//           [partyName]
+//         );
+
+//         const partyIdNumber = partyResult.insertId;
+
+//         Party_Id =
+//           "PTY" +
+//           partyIdNumber.toString().padStart(3, "0");
+
+//         await connection.execute(
+//           `UPDATE add_party
+//        SET Party_Id = ?
+//        WHERE id = ?`,
+//           [
+//             Party_Id,
+//             partyIdNumber,
+//           ]
+//         );
+//       }
+
+
+//       // =======================================================
+//       // B. BRAND-NEW NORMAL PARTY
+//       // =======================================================
+
+//       else {
+
+//         const [partyResult] = await connection.execute(
+//           `INSERT INTO add_party
+//        (
+//          Party_Name,
+//          Billing_Name,
+//          Phone_Number,
+//          created_at,
+//          updated_at
+//        )
+//        VALUES (?, ?, ?, NOW(), NOW())`,
+//           [
+//             partyName,
+//             cleanValue(Billing_Name),
+//             cleanValue(Phone_Number),
+//           ]
+//         );
+
+//         const partyIdNumber = partyResult.insertId;
+
+//         Party_Id =
+//           "PTY" +
+//           partyIdNumber.toString().padStart(3, "0");
+
+//         await connection.execute(
+//           `UPDATE add_party
+//        SET Party_Id = ?
+//        WHERE id = ?`,
+//           [
+//             Party_Id,
+//             partyIdNumber,
+//           ]
+//         );
+
+
+//         // =====================================================
+//         // FIRST BILLING ADDRESS -> DEFAULT
+//         // =====================================================
+
+//         if (Billing_Address?.trim()) {
+
+//           await connection.execute(
+//             `INSERT INTO add_party_addresses
+//          (
+//            Party_Id,
+//            Address_Type,
+//            Address_Text,
+//            Is_Default,
+//            created_at,
+//            updated_at
+//          )
+//          VALUES (?, 'Billing', ?, 1, NOW(), NOW())`,
+//             [
+//               Party_Id,
+//               cleanValue(Billing_Address),
+//             ]
+//           );
+//         }
+//       }
+//     }
+
+
+//     // =========================================================
+//     // CASE 2: PARTY ALREADY EXISTS
+//     // =========================================================
+
+//     else {
+
+//       const existingParty = partyRows[0];
+
+//       Party_Id = existingParty.Party_Id;
+
+
+//       // =======================================================
+//       // A. SPECIAL CASH SALE PARTY
+//       // =======================================================
+//       //
+//       // DO ABSOLUTELY NOTHING TO MASTER.
+//       //
+//       // Cash Sale represents many different walk-in customers.
+//       //
+//       // Billing_Name / Phone / Address entered on this invoice
+//       // belong ONLY to add_sale.
+//       // =======================================================
+
+//       if (isCashSaleParty) {
+
+//         // Intentionally empty.
+//       }
+
+
+//       // =======================================================
+//       // B. NORMAL EXISTING PARTY
+//       // =======================================================
+
+//       else {
+
+//         // =====================================================
+//         // 1. BILLING NAME
+//         //
+//         // Initialize master only when blank.
+//         // =====================================================
+
+//         if (
+//           !existingParty.Billing_Name?.trim() &&
+//           Billing_Name?.trim()
+//         ) {
+
+//           await connection.execute(
+//             `UPDATE add_party
+//          SET
+//            Billing_Name = ?,
+//            updated_at = NOW()
+//          WHERE Party_Id = ?`,
+//             [
+//               cleanValue(Billing_Name),
+//               Party_Id,
+//             ]
+//           );
+//         }
+
+
+//         // =====================================================
+//         // 2. PHONE NUMBER
+//         //
+//         // Initialize master only when blank.
+//         // =====================================================
+
+//         if (
+//           !existingParty.Phone_Number?.trim() &&
+//           Phone_Number?.trim()
+//         ) {
+
+//           await connection.execute(
+//             `UPDATE add_party
+//          SET
+//            Phone_Number = ?,
+//            updated_at = NOW()
+//          WHERE Party_Id = ?`,
+//             [
+//               //Phone_Number.trim(),
+//               cleanValue(Phone_Number),
+//               Party_Id,
+//             ]
+//           );
+//         }
+
+
+//         // =====================================================
+//         // 3. BILLING ADDRESS
+//         //
+//         // Add first address only if no Billing address exists.
+//         // =====================================================
+
+//         if (Billing_Address?.trim()) {
+
+//           const [[addressCount]] =
+//             await connection.query(
+//               `SELECT COUNT(*) AS total
+//            FROM add_party_addresses
+//            WHERE Party_Id = ?
+//              AND Address_Type = 'Billing'`,
+//               [Party_Id]
+//             );
+
+//           if (Number(addressCount.total) === 0) {
+
+//             await connection.execute(
+//               `INSERT INTO add_party_addresses
+//            (
+//              Party_Id,
+//              Address_Type,
+//              Address_Text,
+//              Is_Default,
+//              created_at,
+//              updated_at
+//            )
+//            VALUES (?, 'Billing', ?, 1, NOW(), NOW())`,
+//               [
+//                 Party_Id,
+//                 //Billing_Address.trim(),
+//                 cleanValue(Billing_Address)
+//               ]
+//             );
+//           }
+//         }
+
+
+//         // =====================================================
+//         // GSTIN
+//         // =====================================================
+//         //
+//         // GSTIN is readonly in Sale Edit.
+//         // NEVER update add_party.GSTIN from here.
+//       }
+//     }
+
+
+//     // =========================================================
+//     // UPDATE INVOICE SNAPSHOT
+//     // =========================================================
+//     //
+//     // IMPORTANT:
+//     //
+//     // These values describe THIS invoice.
+//     //
+//     // NORMAL PARTY:
+//     //   → current UI values overwrite this bill.
+//     //
+//     // CASH SALE:
+//     //   → current UI values also belong only to this bill.
+//     //
+//     // Therefore we DON'T need finalBillingName /
+//     // finalPhoneNumber / finalBillingAddress anymore.
+//     //
+//     // Whatever Edit Sale UI sends is saved on THIS invoice.
+//     // =========================================================
+//     const transactionDiscountPercentage =
+//       normalizeNumber(Transaction_Discount_Percentage);
+
+//     const transactionDiscountAmount =
+//       normalizeNumber(Transaction_Discount_Amount);
+//     if (
+//       transactionDiscountPercentage !== null &&
+//       transactionDiscountPercentage > 100
+//     ) {
+//       return res.status(400).json({
+//         success: false,
+//         message: "Transaction discount percentage cannot be greater than 100%",
+//       });
+//     }
+//     const cleanTransactionDiscountPercentage =
+//       transactionDiscountPercentage > 0
+//         ? transactionDiscountPercentage
+//         : null;
+
+//     const cleanTransactionDiscountAmount =
+//       transactionDiscountAmount > 0
+//         ? transactionDiscountAmount
+//         : null;
+
+
+
+//     // ---------------------------------------------------------
+//     // Get OLD invoice number before updating the sale
+//     // ---------------------------------------------------------
+
+//     const [oldSaleRows] = await connection.execute(
+//       `
+//   SELECT
+//     Invoice_Number,
+//     Invoice_Number_Prefix,
+//     Invoice_Number_Value
+//   FROM add_sale
+//   WHERE Sale_Id = ?
+//   LIMIT 1
+//   FOR UPDATE
+//   `,
+//       [saleId]
+//     );
+
+
+//     const oldInvoicePrefix =
+//       String(
+//         oldSaleRows[0]?.Invoice_Number_Prefix ?? ""
+//       ).trim() || "None";
+
+//     const oldInvoiceValue =
+//       oldSaleRows[0]?.Invoice_Number_Value === null ||
+//         oldSaleRows[0]?.Invoice_Number_Value === undefined
+//         ? ""
+//         : String(oldSaleRows[0].Invoice_Number_Value).trim();
+
+
+//     // ---------------------------------------------------------
+//     // Current invoice prefix
+//     // ---------------------------------------------------------
+
+//     const invoicePrefix =
+//       String(Invoice_Number_Prefix ?? "").trim() || "None";
+
+
+//     // ---------------------------------------------------------
+//     // Current invoice number value
+//     // ---------------------------------------------------------
+
+//     const invoiceValueString =
+//       String(Invoice_Number_Value ?? "").trim();
+
+
+//     // ---------------------------------------------------------
+//     // Validate invoice number value
+//     // ---------------------------------------------------------
+
+//     if (
+//       invoiceValueString !== "" &&
+//       !/^\d+$/.test(invoiceValueString)
+//     ) {
+//       await connection.rollback();
+
+//       return res.status(400).json({
+//         success: false,
+//         message: "Invoice number must contain only digits.",
+//       });
+//     }
+
+
+//     // ---------------------------------------------------------
+//     // Convert invoice value
+//     //
+//     // Empty = no invoice number
+//     // 0 / 00 = no invoice number
+//     // ---------------------------------------------------------
+
+//     const invoiceNumberValue =
+//       invoiceValueString === ""
+//         ? null
+//         : Number(invoiceValueString);
+
+
+//     // ---------------------------------------------------------
+//     // Build legacy Invoice_Number
+//     //
+//     // None + 5000 -> "5000"
+//     // SAL + 5000  -> "SAL5000"
+//     // None + 0    -> NULL
+//     // SAL + 0     -> NULL
+//     // ---------------------------------------------------------
+
+//     const invoiceNumber = buildLegacyInvoiceNumber(
+//       invoicePrefix,
+//       invoiceNumberValue
+//     );
+
+
+//     // ---------------------------------------------------------
+//     // Handle invoice prefix sequence
+//     // ---------------------------------------------------------
+
+//     if (invoiceNumberValue !== null) {
+
+//       // -------------------------------------------------------
+//       // If old invoice used a different prefix/value,
+//       // release old prefix sequence when old number was latest.
+//       // -------------------------------------------------------
+
+//       const invoicePrefixChanged =
+//         oldInvoicePrefix !== invoicePrefix;
+
+
+//       if (
+//         invoicePrefixChanged &&
+//         oldInvoiceValue !== "" &&
+//         Number(oldInvoiceValue) !== 0
+//       ) {
+
+//         const oldNumber = Number(oldInvoiceValue);
+
+//         const [oldPrefixRows] = await connection.execute(
+//           `
+//       SELECT
+//         id,
+//         last_number
+//       FROM transactions_prefixes
+//       WHERE transaction_type = 'sale'
+//         AND prefix_name = ?
+//       LIMIT 1
+//       FOR UPDATE
+//       `,
+//           [oldInvoicePrefix]
+//         );
+
+
+//         if (oldPrefixRows.length > 0) {
+
+//           const oldPrefixRow = oldPrefixRows[0];
+
+//           const oldLastNumber =
+//             Number(oldPrefixRow.last_number) || 0;
+
+
+//           // ---------------------------------------------------
+//           // Only release if old invoice was the latest number
+//           // ---------------------------------------------------
+
+//           if (oldNumber === oldLastNumber) {
+
+//             await connection.execute(
+//               `
+//           UPDATE transactions_prefixes
+//           SET last_number = ?
+//           WHERE id = ?
+//           `,
+//               [
+//                 Math.max(0, oldLastNumber - 1),
+//                 oldPrefixRow.id,
+//               ]
+//             );
+//           }
+//         }
+//       }
+
+
+//       // -------------------------------------------------------
+//       // Find + LOCK NEW prefix row
+//       // -------------------------------------------------------
+
+//       const [prefixRows] = await connection.execute(
+//         `
+//     SELECT
+//       id,
+//       transaction_type,
+//       prefix_name,
+//       last_number,
+//       is_active
+//     FROM transactions_prefixes
+//     WHERE transaction_type = 'sale'
+//       AND prefix_name = ?
+//     LIMIT 1
+//     FOR UPDATE
+//     `,
+//         [invoicePrefix]
+//       );
+
+
+//       // -------------------------------------------------------
+//       // Prefix must exist
+//       // -------------------------------------------------------
+
+//       if (prefixRows.length === 0) {
+//         await connection.rollback();
+
+//         return res.status(400).json({
+//           success: false,
+//           message: `Invoice prefix "${invoicePrefix}" does not exist.`,
+//         });
+//       }
+
+
+//       const prefixRow = prefixRows[0];
+
+//       const currentLastNumber =
+//         Number(prefixRow.last_number) || 0;
+
+
+//       // -------------------------------------------------------
+//       // Update NEW prefix sequence if necessary
+//       // -------------------------------------------------------
+
+//       if (invoiceNumberValue > currentLastNumber) {
+
+//         await connection.execute(
+//           `
+//       UPDATE transactions_prefixes
+//       SET last_number = ?
+//       WHERE id = ?
+//       `,
+//           [
+//             invoiceNumberValue,
+//             prefixRow.id,
+//           ]
+//         );
+//       }
+//     }
+
+
+//     // ---------------------------------------------------------
+//     // Check duplicate invoice number
+//     // ---------------------------------------------------------
+
+//     if (invoiceNumber !== null) {
+
+//       const [duplicateRows] = await connection.execute(
+//         `
+//     SELECT Sale_Id
+//     FROM add_sale
+//     WHERE Invoice_Number = ?
+//       AND Sale_Id <> ?
+//     LIMIT 1
+//     FOR UPDATE
+//     `,
+//         [
+//           invoiceNumber,
+//           saleId,
+//         ]
+//       );
+
+
+//       if (duplicateRows.length > 0) {
+
+//         await connection.rollback();
+
+//         return res.status(400).json({
+//           success: false,
+//           message: `Invoice number "${invoiceNumber}" already exists.`,
+//         });
+//       }
+//     }
+//     await connection.query(
+//       `UPDATE add_sale 
+//    SET
+//       Party_Id = ?,
+
+//       Billing_Name = ?,
+//       Phone_Number = ?,
+//       Billing_Address = ?,
+
+//       Invoice_Number = ?,
+//       Invoice_Number_Prefix = ?,
+//       Invoice_Number_Value = ?,
+
+//       Invoice_Date = ?,
+//       Delivery_Date=?,
+//       State_Of_Supply = ?,
+//      Tax_Type=?
+//     Making_Charges_Percentage=?
+//     Making_Charges_Amount=?
+//     Huid_Charges_Amount=?
+//     Huid_Tax_Type=?
+//       Transaction_Discount_Percentage = ?,
+//       Transaction_Discount_Amount = ?,
+
+//       Total_Amount = ?,
+//       Round_Off = ?,
+//       Total_Received = ?,
+//       Balance_Due = ?,
+
+//       Terms_Conditions_Id = ?,
+//       Terms_Conditions_Description = ?,
+
+//       updated_at = NOW()
+
+//    WHERE Sale_Id = ?`,
+//       [
+//         Party_Id,
+
+//         // Invoice-specific snapshots
+//         cleanValue(Billing_Name),
+//         cleanValue(Phone_Number),
+//         cleanValue(Billing_Address),
+
+//         // Invoice number
+//         invoiceNumber,
+//         invoicePrefix,
+//         invoiceNumberValue,
+
+//         Invoice_Date,
+//          Delivery_Date || null,
+//         cleanValue(State_Of_Supply),
+//         cleanValue(Tax_Type) || "None",
+//         normalizeNumber(Making_Charges_Percentage),
+//         normalizeNumber(Making_Charges_Amount) ?? 0,
+//         normalizeNumber(Huid_Charges_Amount) ?? 0,
+//         cleanValue(Huid_Tax_Type) || "None",
+
+//         cleanTransactionDiscountPercentage,
+//         cleanTransactionDiscountAmount,
+
+//         totalAmount,
+//         roundOffValue,
+//         totalReceived,
+//         balanceDue,
+
+//         // Terms & Conditions
+//         termsId,
+//         termsDescription,
+
+//         saleId,
+//       ]
+//     );
+
+//     await connection.query(
+//       `UPDATE sale_return
+//    SET
+//       Invoice_Number = ?,
+//       Invoice_Date = ?,
+//       updated_at = NOW()
+//    WHERE Sale_Id = ?`,
+//       [
+//         invoiceNumber,
+//         //Invoice_Number,
+//         Invoice_Date,
+//         saleId,
+//       ]
+//     );
+
+//     // 🔹 wipe old splits + ledger rows, re-insert fresh ones
+//     await deletePaymentSplits({
+//       connection,
+//       sourceType: "Sale",
+//       sourceId: saleIdNumber,
+//     });
+
+//     if (validSplits.length > 0) {
+//       await insertPaymentSplits({
+//         connection,
+//         sourceType: "Sale",
+//         sourceId: saleIdNumber,
+//         partyName: Party_Name,
+//         txnDate: Invoice_Date,
+//         splits: validSplits,
+//       });
+//     }
+//     const partyChanged =
+//       oldPartyId &&
+//       Party_Id &&
+//       oldPartyId !== Party_Id;
+
+
+//     // ─────────────────────────────────────────────
+//     // 1. REMOVE SALE FROM OLD PARTY
+//     // ─────────────────────────────────────────────
+//     if (partyChanged) {
+//       await reversePartyLedger({
+//         connection,
+
+//         // OLD PARTY
+//         partyId: oldPartyId,
+
+//         txnType: "Sale",
+
+//         // Same numeric Source_Id used when
+//         // original ledger row was created
+//         referenceId: saleIdNumber,
+//       });
+//     }
+
+
+//     // ─────────────────────────────────────────────
+//     // 2. ADD / UPDATE SALE FOR CURRENT PARTY
+//     // ─────────────────────────────────────────────
+//     await recordPartyLedger({
+//       connection,
+
+//       // NEW/CURRENT PARTY
+//       partyId: Party_Id,
+
+//       txnType: "Sale",
+
+//       referenceId: saleIdNumber,
+
+//       amount: totalAmount,
+
+//       txnDate: Invoice_Date,
+
+//       //docNumber: Invoice_Number,
+//       docNumber: invoiceNumber,
+
+//       balanceDue: balanceDue,
+//     });
+
+
+//     // =========================================================
+//     // OLD SALE ITEMS
+//     // =========================================================
+
+//     const [oldItems] = await connection.query(
+//       `SELECT *
+//    FROM add_sale_items
+//    WHERE Sale_Id = ?`,
+//       [saleId]
+//     );
+
+
+//     // =========================================================
+//     // STEP 1: RESOLVE ALL NEW SALE LINES
+//     // =========================================================
+
+//     const resolvedLines = [];
+
+//     for (const item of items) {
+
+//       // -------------------------------------------------------
+//       // EMPTY ROW
+//       // -------------------------------------------------------
+
+//       if (!item.Item_Name?.trim()) {
+
+//         if ((normalizeNumber(item.Amount) ?? 0) > 0) {
+//           await connection.rollback();
+
+//           return res.status(400).json({
+//             success: false,
+//             message: "Please enter an item name for the row.",
+//           });
+//         }
+
+//         continue;
+//       }
+
+
+//       // =======================================================
+//       // TRANSACTION SELECTED UNIT
+//       //
+//       // Frontend Item_Unit = selected transaction unit
+//       // add_item.Item_Unit is legacy and remains ""
+//       // =======================================================
+
+//       const Selected_Unit = item.Item_Unit?.trim() || null;
+//       // const cleanFreeQuantity = Number(item.Free_Quantity) > 0
+//       //   ? Number(item.Free_Quantity)
+//       //   : null;
+
+//       let Item_Id = item.Item_Id || null;
+
+//       let dbItemRow = null;
+
+
+//       // =======================================================
+//       // FIND ITEM MASTER
+//       // =======================================================
+
+//       if (Item_Id) {
+
+//         const [rows] = await connection.query(
+//           `
+//         SELECT *
+//         FROM add_item
+//         WHERE Item_Id = ?
+//         LIMIT 1
+//       `,
+//           [Item_Id]
+//         );
+
+//         dbItemRow = rows[0] || null;
+
+//       } else {
+
+//         const [rows] = await connection.query(
+//           `
+//         SELECT *
+//         FROM add_item
+//         WHERE TRIM(Item_Name) = TRIM(?)
+//         LIMIT 1
+//       `,
+//           [item.Item_Name]
+//         );
+
+//         dbItemRow = rows[0] || null;
+
+//         Item_Id = dbItemRow?.Item_Id || null;
+//       }
+
+
+//       // These are what THIS sale row will save
+//       //let stockDelta = 0;
+
+//       //const normalQuantity = normalizeNumber(item.Quantity) ?? 0;
+
+//       //const freeQuantity =normalizeNumber(item.Free_Quantity) ?? 0;
+//       //const freeQuantity = cleanFreeQuantity ?? 0;
+//       //const totalQuantity =normalQuantity + freeQuantity;
+//         //const totalQuantity =normalQuantity ;
+
+//       // let snapshot = {
+//       //   Primary_Unit_Snapshot: null,
+//       //   Secondary_Unit_Snapshot: null,
+//       // };
+//       let resolvedSelectedUnit =
+//         Selected_Unit;
+
+
+//       // =======================================================
+//       // CASE 1: BRAND-NEW ITEM
+//       // =======================================================
+
+//       if (!dbItemRow) {
+
+//         const [maxRow] = await connection.query(
+//           `
+//         SELECT
+//           MAX(
+//             CAST(
+//               SUBSTRING(Item_Id, 4)
+//               AS UNSIGNED
+//             )
+//           ) AS maxId
+//         FROM add_item
+//         WHERE Item_Id LIKE 'ITM%'
+//       `
+//         );
+
+//         const autoId =
+//           (maxRow[0]?.maxId || 0) + 1;
+
+//         Item_Id =
+//           "ITM" +
+//           autoId.toString().padStart(3, "0");
+
+
+//         // -----------------------------------------------------
+//         // FIRST SELECTED UNIT BECOMES PRIMARY
+//         //
+//         // New item + Kgs:
+//         //
+//         // Primary = Kgs
+//         // Secondary = NULL
+//         //
+//         // New item + NONE:
+//         //
+//         // Primary = NULL
+//         // -----------------------------------------------------
+
+//         //const firstPrimaryUnit =Selected_Unit || null;
+
+
+//         //stockDelta =normalizeNumber(item.Quantity) ?? 0;
+//         //stockDelta = totalQuantity;
+
+
+//         // snapshot = {
+//         //   Primary_Unit_Snapshot:
+//         //     firstPrimaryUnit,
+
+//         //   Secondary_Unit_Snapshot:
+//         //     null,
+//         // };
+
+
+//         await connection.execute(
+//           `
+//         INSERT INTO add_item
+//         (
+//           Item_Id,
+//           Item_Name,
+//           Item_Category,
+//           Item_HSN,
+
+
+//            Sale_Price,
+
+
+
+//           created_at,
+//           updated_at
+//         )
+//         VALUES (?, ?, ?, ?, ?, NOW(), NOW())
+//       `,
+//       // Item_Unit,
+
+//       //     Primary_Unit,
+//       //     Secondary_Unit,
+//       //     Conversion_Rate,
+//         //Stock_Quantity,
+//           [
+//             Item_Id,
+
+//             item.Item_Name.trim(),
+//             item.Item_Category || "",
+//             cleanValue(item.Item_HSN),
+
+//             // legacy field
+//             //"",
+
+//             //firstPrimaryUnit,
+//             //null,
+//             //null,
+//             normalizeNumber(item.Sale_Price) ?? null,
+
+//             //-stockDelta,
+//           ]
+//         );
+
+
+//         dbItemRow = {
+//           Item_Id,
+
+//           Item_HSN:
+//             item.Item_HSN,
+
+//           Item_Category:
+//             item.Item_Category || "",
+
+//           // Primary_Unit:firstPrimaryUnit,
+
+//           // Secondary_Unit:ull,
+
+//           // Conversion_Rate:null,
+//         };
+//       }
+
+
+//       // =======================================================
+//       // CASE 2: EXISTING ITEM
+//       // =======================================================
+
+//       else {
+//         //let firstUnitAssigned = false;
+//         // =====================================================
+//         // ⭐ IMPORTANT CASE:
+//         // EXISTING MASTER HAS NO PRIMARY YET
+//         //
+//         // Master:
+//         // Primary = NULL
+//         //
+//         // User edits sale and selects Kgs
+//         //
+//         // => Kgs becomes FIRST PRIMARY UNIT
+//         // =====================================================
+
+//         // if (
+//         //   !dbItemRow.Primary_Unit &&
+//         //   Selected_Unit
+//         // ) {
+
+//         //   await connection.query(
+//         //     `
+//         //   UPDATE add_item
+//         //   SET
+//         //     Primary_Unit = ?,
+//         //     Secondary_Unit = NULL,
+//         //     Conversion_Rate = NULL,
+//         //     Item_Unit = '',
+//         //     updated_at = NOW()
+//         //   WHERE Item_Id = ?
+//         // `,
+//         //     [
+//         //       Selected_Unit,
+//         //       Item_Id,
+//         //     ]
+//         //   );
+
+
+//         //   // IMPORTANT:
+//         //   // Keep our in-memory master synchronized
+
+//         //   dbItemRow.Primary_Unit = Selected_Unit;
+
+//         //   dbItemRow.Secondary_Unit = null;
+
+//         //   dbItemRow.Conversion_Rate = null;
+//         //   firstUnitAssigned = true;
+
+
+//         // }
+
+
+//         // =====================================================
+//         // FIND THIS ITEM'S OLD SALE LINE
+//         // =====================================================
+
+//         // const oldSaleLine =
+//         //   oldItems.find(
+//         //     (old) =>
+//         //       String(old.Item_Id) ===
+//         //       String(Item_Id)
+//         //   );
+
+
+//         // const oldPrimary =
+//         //   oldSaleLine?.Primary_Unit_Snapshot ||
+//         //   null;
+
+//         // const oldSecondary =
+//         //   oldSaleLine?.Secondary_Unit_Snapshot ||
+//         //   null;
+
+//         // const oldSelected =
+//         //   oldSaleLine?.Selected_Unit ||
+//         //   null;
+
+
+//         // =====================================================
+//         // OLD TRANSACTION ACTUALLY USED OLD SECONDARY?
+//         // =====================================================
+
+//         // const oldUsedSecondary =
+//         //   !!(
+//         //     oldSaleLine &&
+//         //     oldSecondary &&
+//         //     oldSelected === oldSecondary
+//         //   );
+
+
+//         // =====================================================
+//         // UNIT RESOLUTION
+//         // =====================================================
+//         // if (firstUnitAssigned) {
+
+//         //   //stockDelta =normalizeNumber(item.Quantity) ?? 0;
+//         //   stockDelta = totalQuantity;
+//         //   snapshot = {
+//         //     Primary_Unit_Snapshot:
+//         //       dbItemRow.Primary_Unit,
+
+//         //     Secondary_Unit_Snapshot:
+//         //       dbItemRow.Secondary_Unit,
+//         //   };
+
+//         //   resolvedSelectedUnit =
+//         //     dbItemRow.Primary_Unit;
+//         // }
+//         // else if (oldUsedSecondary) {
+
+
+//         //   snapshot = {
+//         //     Primary_Unit_Snapshot:
+//         //       oldPrimary,
+
+//         //     Secondary_Unit_Snapshot:
+//         //       oldSecondary,
+//         //   };
+
+
+//         //   resolvedSelectedUnit =
+//         //     Selected_Unit ||
+//         //     oldSelected;
+
+
+//         //   //const quantity =normalizeNumber(item.Quantity) ?? 0;
+//         //   const quantity = totalQuantity;
+
+//         //   // ---------------------------------------------------
+//         //   // Need conversion corresponding to old unit pair.
+//         //   // ---------------------------------------------------
+
+//         //   if (
+//         //     resolvedSelectedUnit ===
+//         //     oldSecondary
+//         //   ) {
+
+
+//         //     const conversionRate =
+//         //       Number(dbItemRow?.Conversion_Rate) || 0;
+
+//         //     if (conversionRate <= 0) {
+//         //       await connection.rollback();
+
+//         //       return res.status(400).json({
+//         //         success: false,
+//         //         message:
+//         //           `Conversion rate not found for ` +
+//         //           `"${oldPrimary}" to "${oldSecondary}" ` +
+//         //           `for item "${item.Item_Name}".`,
+//         //       });
+//         //     }
+
+
+//         //     stockDelta = quantity / conversionRate;
+
+//         //   } else {
+
+//         //     // Selected primary
+//         //     stockDelta =
+//         //       quantity;
+//         //   }
+//         // }
+
+
+//         // =====================================================
+//         // NORMAL CASE:
+//         // USE CURRENT ITEM MASTER
+//         // =====================================================
+
+//         // else {
+
+//         //   const resolved =
+//         //     resolveUnitAndStockDelta({
+//         //       dbItemRow,
+
+//         //       Selected_Unit:
+//         //         Selected_Unit,
+
+//         //       //Quantity:item.Quantity,
+//         //       Quantity: totalQuantity,
+//         //     });
+
+
+//         //   stockDelta =
+//         //     resolved.stockDelta;
+
+//         //   snapshot =
+//         //     resolved.snapshot;
+
+//         //   resolvedSelectedUnit =
+//         //     resolved.resolvedSelectedUnit;
+//         // }
+
+
+//         // =====================================================
+//         // UPDATE SAFE ITEM MASTER FIELDS
+//         // =====================================================
+
+//         const updates = [];
+//         const params = [];
+
+
+//         if (
+//           item.Item_HSN &&
+//           item.Item_HSN !==
+//           dbItemRow.Item_HSN
+//         ) {
+
+//           updates.push(
+//             "Item_HSN = ?"
+//           );
+
+//           params.push(
+//             item.Item_HSN
+//           );
+//         }
+
+
+//         if (
+//           item.Item_Category !== undefined &&
+//           item.Item_Category !==
+//           dbItemRow.Item_Category
+//         ) {
+
+//           updates.push(
+//             "Item_Category = ?"
+//           );
+
+//           params.push(
+//             item.Item_Category || ""
+//           );
+//         }
+//         updates.push("Sale_Price = ?");
+//         params.push(
+//           normalizeNumber(item.Sale_Price) ?? null
+//         );
+
+
+//         if (updates.length > 0) {
+
+//           params.push(Item_Id);
+
+//           await connection.query(
+//             `
+//           UPDATE add_item
+//           SET
+//             ${updates.join(", ")},
+//             updated_at = NOW()
+//           WHERE Item_Id = ?
+//         `,
+//             params
+//           );
+//         }
+//       }
+
+
+//       // =======================================================
+//       // STORE RESOLVED TRANSACTION LINE
+//       // =======================================================
+
+//       resolvedLines.push({
+//         ...item,
+
+//         Item_Id,
+
+//         // Stock_Delta: Number(stockDelta),
+
+//         // snapshot,
+
+//         // resolvedSelectedUnit,
+//       });
+//     }
+
+
+//     // =========================================================
+//     // STEP 2:
+//     // CALCULATE OLD BASE QUANTITY PER ITEM
+//     //
+//     // IMPORTANT:
+//     // Raw sale Quantity cannot be compared anymore.
+//     //
+//     // 500 gm != 500 Kg
+//     //
+//     // We need normalized/base quantities.
+//     // =========================================================
+
+//     //const oldBaseQtyByItem = new Map();
+
+
+//     // =========================================================
+//     // STEP 2:
+//     // GET OLD BASE QUANTITY PER ITEM
+//     //
+//     // Priority:
+//     // 1. item_ledger.Base_Qty  ← preferred / exact value
+//     // 2. Snapshot + conversion  ← fallback for old/missing ledger
+//     // =========================================================
+
+//     // for (const old of oldItems) {
+
+//     //   // =======================================================
+//     //   // HISTORICAL UNIT SNAPSHOT
+//     //   // =======================================================
+
+//     //   const oldPrimary = old.Primary_Unit_Snapshot || null;
+
+//     //   const oldSecondary = old.Secondary_Unit_Snapshot || null;
+
+//     //   const oldSelected = old.Selected_Unit || null;
+
+
+//     //   // =======================================================
+//     //   // FIRST: TRY ITEM LEDGER
+//     //   // =======================================================
+
+//     //   const [[ledgerRow]] = await connection.query(
+//     //     `
+//     // SELECT Base_Qty
+//     // FROM item_ledger
+//     // WHERE Item_Id = ?
+//     //   AND Txn_Type = 'Sale'
+//     //   AND Source_Id = ?
+//     // LIMIT 1
+//     // `,
+//     //     [
+//     //       old.Item_Id,
+//     //       old.id,
+//     //     ]
+//     //   );
+
+
+//     //   let oldBaseQty;
+
+
+//     //   // =======================================================
+//     //   // CASE 1:
+//     //   // LEDGER EXISTS
+//     //   //
+//     //   // Use the exact Base_Qty that was originally applied
+//     //   // to add_item.Stock_Quantity.
+//     //   // =======================================================
+
+//     //   if (ledgerRow) {
+
+//     //     oldBaseQty =
+//     //       Number(ledgerRow.Base_Qty) || 0;
+//     //   }
+
+
+//     //   // =======================================================
+//     //   // CASE 2:
+//     //   // LEDGER DOES NOT EXIST
+//     //   //
+//     //   // Fallback using historical snapshot + conversion.
+//     //   // =======================================================
+
+//     //   else {
+
+//     //     // const rawQty =
+//     //     //   Number(old.Quantity) || 0;
+
+//     //     // oldBaseQty = rawQty;
+//     //     const normalQty =
+//     //       Number(old.Quantity) || 0;
+
+//     //     const freeQty =
+//     //       Number(old.Free_Quantity) || 0;
+
+//     //     const rawQty =
+//     //       normalQty + freeQty;
+
+//     //     oldBaseQty = rawQty;
+
+
+//     //     // -------------------------------------------------------
+//     //     // If the old transaction used the secondary unit,
+//     //     // convert it into the primary unit.
+//     //     //
+//     //     // Example:
+//     //     //
+//     //     // Primary   = Kg
+//     //     // Secondary = Gm
+//     //     // Quantity  = 500
+//     //     //
+//     //     // Base_Qty = 500 / 1000 = 0.5 Kg
+//     //     // -------------------------------------------------------
+
+//     //     if (
+//     //       oldPrimary &&
+//     //       oldSecondary &&
+//     //       oldSelected === oldSecondary
+//     //     ) {
+
+
+//     //       const [[itemMaster]] =
+//     //         await connection.query(
+//     //           `
+//     // SELECT Conversion_Rate
+//     // FROM add_item
+//     // WHERE Item_Id = ?
+//     // LIMIT 1
+//     // `,
+//     //           [old.Item_Id]
+//     //         );
+
+//     //       // const conversionRate =
+//     //       //   Number(
+//     //       //     conversion?.Conversion_Rate
+//     //       //   );
+//     //       const conversionRate =
+//     //         Number(itemMaster?.Conversion_Rate) || 0;
+
+
+//     //       if (
+//     //         Number.isFinite(conversionRate) &&
+//     //         conversionRate > 0
+//     //       ) {
+
+//     //         oldBaseQty =
+//     //           rawQty / conversionRate;
+//     //       }
+
+//     //       // If conversion is missing/invalid,
+//     //       // keep rawQty as fallback instead of throwing.
+//     //     }
+//     //   }
+
+
+//     //   // =======================================================
+//     //   // ACCUMULATE BY ITEM
+//     //   //
+//     //   // Same item can occur multiple times in one sale.
+//     //   // =======================================================
+
+//     //   oldBaseQtyByItem.set(
+//     //     old.Item_Id,
+
+//     //     (
+//     //       oldBaseQtyByItem.get(
+//     //         old.Item_Id
+//     //       ) || 0
+//     //     ) + oldBaseQty
+//     //   );
+//     // }
+
+//     // =========================================================
+//     // NEW BASE QUANTITY PER ITEM
+//     // =========================================================
+
+//     //const newBaseQtyByItem = new Map();
+
+
+//     // for (const line of resolvedLines) {
+
+//     //   newBaseQtyByItem.set(
+//     //     line.Item_Id,
+
+//     //     (
+//     //       newBaseQtyByItem.get(
+//     //         line.Item_Id
+//     //       ) || 0
+//     //     ) +
+//     //     Number(line.Stock_Delta || 0)
+//     //   );
+//     // }
+
+
+//     // =========================================================
+//     // STEP 3:
+//     // APPLY NET STOCK DIFFERENCE
+
+
+//     // =========================================================
+
+//     // const allItemIds =
+//     //   new Set([
+//     //     ...newBaseQtyByItem.keys(),
+//     //     ...oldBaseQtyByItem.keys(),
+//     //   ]);
+
+
+//     // for (const itemId of allItemIds) {
+
+//     //   const newQty =
+//     //     newBaseQtyByItem.get(itemId) || 0;
+
+//     //   const oldQty =
+//     //     oldBaseQtyByItem.get(itemId) || 0;
+
+
+//     //   const diff =
+//     //     newQty - oldQty;
+
+
+//     //   if (diff !== 0) {
+
+//     //     await connection.query(
+//     //       `
+//     //     UPDATE add_item
+//     //     SET
+//     //       Stock_Quantity =
+//     //         Stock_Quantity - ?,
+
+//     //       updated_at = NOW()
+
+//     //     WHERE Item_Id = ?
+//     //   `,
+//     //       [
+//     //         diff,
+//     //         itemId,
+//     //       ]
+//     //     );
+//     //   }
+//     // }
+
+
+//     // =========================================================
+//     // STEP 4:
+//     // REVERSE OLD ITEM LEDGER ROWS
+//     // =========================================================
+
+//     // for (const old of oldItems) {
+
+//     //   await reverseItemLedger({
+//     //     connection,
+
+//     //     itemId:
+//     //       old.Item_Id,
+
+//     //     txnType:
+//     //       "Sale",
+
+//     //     referenceId:
+//     //       old.id,
+//     //   });
+//     // }
+
+
+//     // =========================================================
+//     // STEP 5:
+//     // DELETE OLD SALE ITEMS
+//     // =========================================================
+
+//     await connection.query(
+//       `
+//     DELETE FROM add_sale_items
+//     WHERE Sale_Id = ?
+//   `,
+//       [saleId]
+//     );
+
+
+//     // =========================================================
+//     // STEP 6:
+//     // INSERT FRESH SALE ITEMS
+//     // =========================================================
+
+//     for (const line of resolvedLines) {
+
+//       const [saleTax] =
+//         await connection.query(
+//           `
+//         SELECT Tax_Type
+//         FROM add_sale_items
+//         WHERE Item_Id = ?
+//         ORDER BY id DESC
+//         LIMIT 1
+//       `,
+//           [line.Item_Id]
+//         );
+
+
+//       const safeTaxType =
+//         line.Tax_Type ||
+//         saleTax[0]?.Tax_Type ||
+//         "None";
+
+
+//       const [insertRes] =
+//         await connection.execute(
+//       //     `
+//       //   INSERT INTO add_sale_items
+//       //   (
+//       //     Sale_Id,
+//       //     Item_Id,
+
+//       //     Quantity,
+//       //     Free_Quantity,
+
+//       //     Primary_Unit_Snapshot,
+//       //     Secondary_Unit_Snapshot,
+//       //     Selected_Unit,
+//       //     MRP,
+//       //     Discount_On_MRP_For_Sale_Percentage,
+
+//       //     Sale_Price,
+
+//       //     Discount_On_Sale_Price,
+//       //     Discount_Type_On_Sale_Price,
+
+//       //     Tax_Type,
+//       //     Tax_Amount,
+//       //     Amount,
+
+//       //     created_at,
+//       //     updated_at
+//       //   )
+//       //   VALUES (
+//       //     ?, ?,
+//       //     ?,?,
+//       //     ?, ?, ?,
+//       //     ?,
+//       //     ?, ?,
+//       //     ?, ?, ?,?,?,
+//       //     NOW(), NOW()
+//       //   )
+//       // `,
+
+//        `INSERT INTO add_sale_items
+//     (
+//       Sale_Id,
+//       Item_Id,
+//       Quantity,
+//       Sale_Price,
+//       Amount,
+
+//       Selected_Unit,
+//       created_at,
+//       updated_at
+//     )
+
+//     VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+//           [
+//             saleId,
+//             line.Item_Id,
+
+//             normalizeNumber(
+//               line.Quantity
+//             ) ?? 0,
+
+//             //line.Free_Quantity > 0 ? Number(line.Free_Quantity) : null,
+//             //normalizeNumber(line.Free_Quantity) ?? null,
+//             //line.snapshot.Primary_Unit_Snapshot,
+//             //line.snapshot.Secondary_Unit_Snapshot,
+//             line.resolvedSelectedUnit,
+//             // line.Primary_Unit_Snapshot,
+//             // line.Secondary_Unit_Snapshot,
+//             // line.Selected_Unit,
+//             // normalizeNumber(
+//             //   line.MRP
+//             // ),
+//             // normalizeNumber(
+//             //   line.Discount_On_MRP_For_Sale_Percentage),
+
+//             normalizeNumber(
+//               line.Sale_Price
+//             ) ?? 0,
+
+//             // cleanDiscount(
+//             //   line.Discount_On_Sale_Price
+//             // ),
+
+//             // cleanValue(
+//             //   line.Discount_Type_On_Sale_Price
+//             // ),
+
+//             // cleanValue(
+//             //   safeTaxType
+//             // ),
+
+//             // normalizeNumber(
+//             //   line.Tax_Amount
+//             // ) ?? 0,
+
+//             normalizeNumber(
+//               line.Amount
+//             ) ?? 0,
+//           ]
+//         );
+
+
+//       const id =
+//         insertRes.insertId;
+
+//       const newId =
+//         "SIT" +
+//         id.toString().padStart(3, "0");
+
+
+//       await connection.execute(
+//         `
+//       UPDATE add_sale_items
+//       SET Sale_Items_Id = ?
+//       WHERE id = ?
+//     `,
+//         [
+//           newId,
+//           id,
+//         ]
+//       );
+//   //     await connection.execute(
+//   //       `
+//   // UPDATE add_item
+//   // SET
+//   //   Item_Unit = ?,
+//   //   Primary_Unit = ?,
+//   //   Secondary_Unit = ?
+//   // WHERE Item_Id = ?
+//   // `,
+//   //       [
+//   //         line.resolvedSelectedUnit || null,
+//   //         line.snapshot.Primary_Unit_Snapshot || null,
+//   //         line.snapshot.Secondary_Unit_Snapshot || null,
+//   //         line.Item_Id,
+//   //       ]
+//   //     );
+//   //     await syncUnitIdsForItem(connection, line.Item_Id);
+
+//       await syncUnitIdsForSaleItem(connection, {
+//         saleItemRowId: id,
+//         //Primary_Unit_Snapshot: line.snapshot.Primary_Unit_Snapshot,
+//         //Secondary_Unit_Snapshot: line.snapshot.Secondary_Unit_Snapshot,
+//         Selected_Unit: line.resolvedSelectedUnit,
+//       });
+
+//       // =====================================================
+//       // ITEM LEDGER
+//       //
+//       // Use BASE quantity, not transaction quantity.
+//       //
+//       // 500 gm => Stock_Delta 0.5 Kg
+//       // =====================================================
+
+
+//       // await recordItemLedger({
+//       //   connection,
+//       //   itemId: line.Item_Id,
+//       //   txnType: "Sale",
+//       //   referenceId: id,
+//       //   billId: saleId,
+//       //   //billNumber: Invoice_Number,
+//       //   billNumber: invoiceNumber,
+//       //   partyName: Party_Name,
+//       //   quantity: normalizeNumber(line.Quantity) ?? 0,    // user-entered: e.g. 500
+//       //   freeQuantity: line.Free_Quantity > 0 ? Number(line.Free_Quantity) : null,
+//       //   //freeQuantity: normalizeNumber(line.Free_Quantity) ?? null,
+//       //   selectedUnit: line.resolvedSelectedUnit,               // 🔹 e.g. "Gm"
+//       //   baseQty: line.Stock_Delta,                         // 🔹 normalized: e.g. 0.5
+//       //   rate: normalizeNumber(line.Sale_Price) ?? null,
+//       //   txnDate: Invoice_Date,
+//       // })
+//     }
+
+//     await connection.commit();
+
+//     return res.json({ success: true, message: "Sale updated successfully" });
+//   } catch (err) {
+//     if (connection) await connection.rollback();
+//     next(err);
+//   } finally {
+//     if (connection) connection.release();
+//   }
+// };
 //DELETE
 
 
@@ -5387,6 +9716,13 @@ const deleteSale = async (req, res, next) => {
       [saleId]
     );
 
+await connection.query(
+  `
+  DELETE FROM add_sale_exchanges
+  WHERE Sale_Id = ?
+  `,
+  [saleId]
+);
     // =========================================================
     // 8. DELETE SALE HEADER
     // =========================================================

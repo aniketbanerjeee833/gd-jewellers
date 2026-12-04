@@ -34,7 +34,7 @@ const getLabel = () => {
     if (!safeValue) return "";
 
     if (safeValue === "Cash") return "Cash";
-    if (safeValue === "Cheque") return "Cheque";
+    // if (safeValue === "Cheque") return "Cheque";
 
     if (safeValue.startsWith("bank_")) {
         const id = Number(safeValue.replace("bank_", ""));
@@ -44,22 +44,10 @@ const getLabel = () => {
 
     return safeValue;
 };
-    // Build display label from current value
-    // const getLabel = () => {
-    //     if (!value) return "";
-    //     if (value === "Cash") return "Cash";
-    //     if (value === "Cheque") return "Cheque";
-    //     if (value.startsWith("bank_")) {
-    //         const id = Number(value.replace("bank_", ""));
-    //         const bank = banks.find((b) => b.Bank_Account_Id === id);
-    //         return bank?.Account_Display_Name || value;
-    //     }
-    //     return value;
-    // };
-
+   
     const options = [
         { value: "Cash", label: "Cash" },
-        { value: "Cheque", label: "Cheque" },
+        // { value: "Cheque", label: "Cheque" },
         ...banks.map((b) => ({
             value: `bank_${b.Bank_Account_Id}`,
             label: b.Account_Display_Name,
@@ -67,7 +55,7 @@ const getLabel = () => {
     ]
     .filter((opt) => {
   if (opt.value === safeValue) return true;
-  if (opt.value === "Cheque") return true;
+//   if (opt.value === "Cheque") return true;
   return !(usedValues || []).includes(opt.value);
 });
 //     .filter((opt) => {
@@ -139,7 +127,7 @@ const getLabel = () => {
                     </svg>
                 </div>
 
-                {/* Dropdown */}
+                
                 {/* Dropdown */}
                 {open && (
                     <div style={{

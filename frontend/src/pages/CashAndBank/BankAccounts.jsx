@@ -1243,7 +1243,8 @@ export default function BankAccounts() {
           style={{
             flex: 1,
             minHeight: 0,
-            height: "calc(100vh - 180px)",
+            overflowY: "auto",
+            //height: "calc(100vh - 180px)",
             borderTop: "1px solid #e2e8f0"
           }}
         >
@@ -1251,11 +1252,13 @@ export default function BankAccounts() {
           {/* ══ LEFT — 30% — bank list ══ */}
           <div
             className="w-full lg:w-[30%] overflow-y-auto"
-            style={{
-              borderRight: "1px solid #e2e8f0",
-              minHeight: "500px",
-              maxHeight: "calc(100vh - 180px)",
-            }}
+           style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            //height: "calc(100vh - 180px)",
+            borderTop: "1px solid #e2e8f0",
+          }}
           >
             {/* list header */}
             <div className="px-4 py-3 flex items-center gap-2"
@@ -1354,11 +1357,13 @@ export default function BankAccounts() {
 
           {/* ══ RIGHT — 70% — detail panel ══ */}
           <div
-            className="w-full lg:w-[70%] p-1"
+            className="w-full lg:w-[70%] p-1 flex-none lg:flex-1 h-[50vh] lg:h-auto"
             //style={{ maxHeight: "calc(100vh - 180px)" }}
             // style={{ height: "100%", minHeight: 0 }}
             style={{
-              height: "100%",
+              //height: "100%",
+               minWidth: 762,
+                
               minHeight: 0,
               display: "flex",        // 👈 add this
               flexDirection: "column", // 👈 add this

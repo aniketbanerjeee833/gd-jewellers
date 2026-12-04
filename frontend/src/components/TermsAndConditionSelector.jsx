@@ -114,8 +114,8 @@ export function TermsAndConditionsSelector({
     (!applicable || justSaved[applicable] === 1 || justSaved[applicable] === true);
 
   const ACCENT = "#4CA1AF";
-  console.log(previewText);
-  console.log(termsList);
+  //console.log(previewText);
+ // console.log(termsList);
   return (
     <>
       <style>{`

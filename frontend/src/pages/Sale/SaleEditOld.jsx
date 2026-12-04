@@ -4,7 +4,7 @@ import { useLocation, useNavigate, useParams } from "react-router-dom";
 
 import { Controller, useFieldArray, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { partyApi, useGetAllPartiesQuery } from "../../redux/api/partyAPi";
+import { partyApi, useGetAllPartiesCursorQuery } from "../../redux/api/partyAPi";
 import { itemApi, useAddCategoryMutation, useGetAllCategoriesQuery, useGetItemsForDropdownQuery, useLazyGetItemByNameQuery } from "../../redux/api/itemApi";
 
 
@@ -12,7 +12,7 @@ import { itemApi, useAddCategoryMutation, useGetAllCategoriesQuery, useGetItemsF
 import { toast } from "react-toastify";
 
 
-import { saleApi, useEditSaleMutation, useGetLatestInvoiceNumberQuery, useGetSingleSaleQuery } from "../../redux/api/saleApi";
+import { saleApi, useEditSaleMutation, useGetSingleSaleQuery, useLazyGetLatestInvoiceNumberQuery } from "../../redux/api/saleApi";
 
 
 import PartyAddModal from "../../components/Modal/PartyAddModal";
@@ -35,6 +35,9 @@ import { useCallback } from "react";
 import { useGetAllSettingsQuery } from "../../redux/api/Settings/settingsApi";
 import { useGetAllTaxesAndGSTSettingsQuery } from "../../redux/api/Settings/taxesAndGSTSettingsApi";
 import { useGetAllTransactionsSettingsQuery, useGetTransactionPrefixesByTypeQuery } from "../../redux/api/Settings/transactionsSettingApi";
+//import VirtualScrollList from "../../components/VirtualScrollList";
+import VirtualPartyScrollList from "../../components/VirtualPartyScrollList";
+import { reportApi } from "../../redux/api/reportApi";
 function ItemDropdownVirtualized({
 
   items,
@@ -280,7 +283,42 @@ export default function SaleEdit() {
     = useGetSingleSaleQuery(Sale_Id, {
       skip: Sale_Id === undefined,
     });
-  const { data: parties } = useGetAllPartiesQuery();
+  const [partyCursor, setPartyCursor] = useState(null);
+  //const virtualPartyListRef = useRef(null);
+  const partyScrollRef = useRef(null);
+
+  const [partySearch, setPartySearch] = useState("");
+  const [newCategory, setNewCategory] = useState("");
+
+  const [showPartyModal, setShowPartyModal] = useState(false);
+  const [showSplitBox, setShowSplitBox] = useState(false);
+  const [showGSTIN, setShowGSTIN] = useState("");
+  const {
+    data: partiesData,
+    isFetching: isPartiesFetching,
+  } = useGetAllPartiesCursorQuery({
+    cursor: partyCursor,
+    search: partySearch,
+    limit: 20,
+    scope: "sale-form-dropdown",
+  });
+
+
+  //console.log("DEBUG:", { partySearch, partyCursor, partiesData, isPartiesFetching });
+  const parties = partiesData?.parties || [];
+  const partiesHasMore = partiesData?.hasMore ?? false;
+  const partiesNextCursor = partiesData?.nextCursor ?? null;
+
+  const handlePartyLoadMore = useCallback(() => {
+    if (!partiesHasMore || !partiesNextCursor || isPartiesFetching) return;
+    setPartyCursor(partiesNextCursor);
+  }, [partiesHasMore, partiesNextCursor, isPartiesFetching]);
+
+  // reset cursor whenever the search text changes — starts a fresh page-1 fetch
+  // useEffect(() => {
+  //   setPartyCursor(null);
+  // }, [partySearch]);
+  //const { data: parties } = useGetAllPartiesQuery();
   const [showItemAddModal, setShowItemAddModal] = useState(false);
   //const [newlyAddedItem, setNewlyAddedItem] = useState(null);
   //const [activeItemRow, setActiveItemRow] = useState(null);
@@ -374,6 +412,8 @@ export default function SaleEdit() {
       Billing_Address: "",
       GSTIN: "",
       Invoice_Number: "",
+      Invoice_Number_Prefix: "None",
+      Invoice_Number_Value: "",
       Invoice_Date: "",
       State_Of_Supply: "",
       Transaction_Discount_Percentage: "",
@@ -394,6 +434,7 @@ export default function SaleEdit() {
         Item_Category: "",
         Item_Name: "",
         Quantity: "",
+        Free_Quantity: "",
         Item_Unit: "",
         MRP: "",
         Discount_On_MRP_For_Sale_Percentage: "",
@@ -417,12 +458,10 @@ export default function SaleEdit() {
   //const { data: categories, isLoading: isLoadingCategories } = useGetAllCategoriesQuery()
   const [open, setOpen] = useState(false);
 
-  const [partySearch, setPartySearch] = useState("");
-  const [newCategory, setNewCategory] = useState("");
-  const [showPartyModal, setShowPartyModal] = useState(false);
+
   const [showEditPartyModal, setShowEditPartyModal] = useState(false);
   const [currentPartyDetails, setCurrentPartyDetails] = useState(null);
-  const [showSplitBox, setShowSplitBox] = useState(false);
+
   //const [originalTotal, setOriginalTotal] = useState(null);
   const [showBankModal, setShowBankModal] = useState(false);
   const [confirmModal, setConfirmModal] = useState({
@@ -430,7 +469,7 @@ export default function SaleEdit() {
     item: null,
     rowIndex: null
   });
-  const [showGSTIN, setShowGSTIN] = useState("");
+
   const [addCategory] = useAddCategoryMutation();
   const [showAddUnitModal, setShowAddUnitModal] = useState(false);
   const [activeUnitRow, setActiveUnitRow] = useState(null);
@@ -485,13 +524,14 @@ export default function SaleEdit() {
       )?.setting_value
     ) === 1;
 
-  // const enableHSNSAC =
-  //   Number(
-  //     taxesGSTSettings.find(
-  //       (s) =>
-  //         s.setting_key === "enable_hsn_sac"
-  //     )?.setting_value
-  //   ) === 1;
+  const enableHSNCode =
+    Number(
+      taxesGSTSettings.find(
+        (s) =>
+          s.setting_key ===
+          "enable_hsn_sac"
+      )?.setting_value
+    ) === 1;
 
   const enablePlaceOfSupply =
     Number(
@@ -513,6 +553,33 @@ export default function SaleEdit() {
       )?.setting_value
     ) === 1;
 
+
+
+  const showFreeQuantity =
+    Number(
+      transactionsSettings.find(
+        (s) => s.setting_key === "free_item_quantity"
+      )?.setting_value
+    ) === 1;
+  const enableBillingNameOfParties =
+    Number(
+      transactionsSettings.find(
+        (s) => s.setting_key === "billing_name_of_parties"
+      )?.setting_value
+    ) === 1
+  //const [billingNameManuallyEntered, setBillingNameManuallyEntered] = useState(false);
+  // const showBillingName =
+  //   enableBillingNameOfParties ||
+  //   !!currentPartyDetails?.Billing_Name?.trim();
+  const billingNameValue = watch("Billing_Name");
+
+  const showBillingName =
+    enableBillingNameOfParties ||
+    !!billingNameValue?.trim();
+  const hasHistoricaFreeQuantity = sale?.items?.some(
+    (item) => item.hasHistoricalFreeQuantity === true
+  )
+  const shouldShowFreeQuantity = showFreeQuantity || hasHistoricaFreeQuantity
   const hasHistoricalMRP =
     sale?.items?.some(
       (item) => item.hasHistoricalMRP === true
@@ -540,42 +607,45 @@ export default function SaleEdit() {
     }
   }, [activeSalePrefix?.prefix_name]);
 
-  const {
-    data: latestInvoiceNumber,
-  } = useGetLatestInvoiceNumberQuery(
-    selectedSalePrefix,
-    {
-      skip: !selectedSalePrefix,
-    }
-  );
+  // const {
+  //   data: latestInvoiceNumber,
+  // } = useGetLatestInvoiceNumberQuery(
+  //   selectedSalePrefix,
+  //   {
+  //     skip: !selectedSalePrefix,
+  //   }
+  // );
+  const [latestInvoiceNumber, setLatestInvoiceNumber] = useState(null);
+  const [getLatestInvoiceNumber] =
+    useLazyGetLatestInvoiceNumberQuery();
 
-  useEffect(() => {
-    if (!isInvoicePrefixChanged) {
-      return;
-    }
+  // useEffect(() => {
+  //   if (!isInvoicePrefixChanged) {
+  //     return;
+  //   }
 
-    if (!latestInvoiceNumber?.newInvoiceNumber) {
-      return;
-    }
+  //   if (!latestInvoiceNumber?.newInvoiceNumber) {
+  //     return;
+  //   }
 
-    const nextNumber = latestInvoiceNumber.newInvoiceNumber;
+  //   const nextNumber = latestInvoiceNumber.newInvoiceNumber;
 
-    setInvoiceNumberPart(nextNumber);
+  //   setInvoiceNumberPart(nextNumber);
 
-    setValue(
-      "Invoice_Number",
-      `${selectedSalePrefix === "None" ? "" : selectedSalePrefix}${nextNumber}`,
-      {
-        shouldValidate: true,
-        shouldDirty: true,
-      }
-    );
-  }, [
-    latestInvoiceNumber,
-    selectedSalePrefix,
-    isInvoicePrefixChanged,
-    setValue,
-  ]);
+  //   setValue(
+  //     "Invoice_Number",
+  //     `${selectedSalePrefix === "None" ? "" : selectedSalePrefix}${nextNumber}`,
+  //     {
+  //       shouldValidate: true,
+  //       shouldDirty: true,
+  //     }
+  //   );
+  // }, [
+  //   latestInvoiceNumber,
+  //   selectedSalePrefix,
+  //   isInvoicePrefixChanged,
+  //   setValue,
+  // ]);
 
   const { fields, append, remove, replace } = useFieldArray({
     control,
@@ -597,8 +667,60 @@ export default function SaleEdit() {
       return updated;
     });
   };
+  // useEffect(() => {
+  //   const handleClickOutside = (event) => {
+  //     setRows((prev) =>
+  //       prev.map((row, idx) => {
+  //         const catRef = categoryRefs.current[idx];
+  //         const itemRef = itemRefs.current[idx];
+  //         const unitRef = unitRefs.current[idx];
+
+  //         const clickedInsideCategory =
+  //           catRef && catRef.contains(event.target);
+  //         const clickedInsideItem =
+  //           itemRef && itemRef.contains(event.target);
+  //         const clickedInsideUnit =
+  //           unitRef && unitRef.contains(event.target);
+
+  //         // if clicked outside both → close
+  //         if (
+  //           !clickedInsideCategory &&
+  //           !clickedInsideItem &&
+  //           !clickedInsideUnit
+  //         ) {
+  //           return {
+  //             ...row,
+  //             CategoryOpen: false,
+  //             itemOpen: false,
+  //             unitOpen: false,
+  //           };
+  //         }
+
+  //         return row;
+  //       })
+  //     );
+  //   };
+
+  //   document.addEventListener("mousedown", handleClickOutside);
+  //   return () => {
+  //     document.removeEventListener("mousedown", handleClickOutside);
+  //   };
+  // }, []);
+
   useEffect(() => {
     const handleClickOutside = (event) => {
+      // ================================
+      // PARTY DROPDOWN
+      // ================================
+      const partyContainer = event.target.closest(".party-class");
+
+      if (!partyContainer) {
+        setOpen(false);
+      }
+
+      // ================================
+      // ROW DROPDOWNS
+      // ================================
       setRows((prev) =>
         prev.map((row, idx) => {
           const catRef = categoryRefs.current[idx];
@@ -607,12 +729,14 @@ export default function SaleEdit() {
 
           const clickedInsideCategory =
             catRef && catRef.contains(event.target);
+
           const clickedInsideItem =
             itemRef && itemRef.contains(event.target);
+
           const clickedInsideUnit =
             unitRef && unitRef.contains(event.target);
 
-          // if clicked outside both → close
+          // clicked outside all row dropdowns → close
           if (
             !clickedInsideCategory &&
             !clickedInsideItem &&
@@ -632,12 +756,11 @@ export default function SaleEdit() {
     };
 
     document.addEventListener("mousedown", handleClickOutside);
+
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);
     };
   }, []);
-
-
 
 
 
@@ -921,6 +1044,7 @@ export default function SaleEdit() {
       Item_Name: "",
       Item_HSN: "",
       Quantity: "",
+      Free_Quantity: "",
       Item_Unit: "",
       MRP: "",
       Discount_On_MRP_For_Sale_Percentage: "",
@@ -982,7 +1106,7 @@ export default function SaleEdit() {
 
 
 
-
+const committedItemRef = useRef({});
   const handleItemSelect = (it, i) => {
     console.log("Selected Item:", it, "at row", i);
     masterMrpDiscountRef.current[i] =
@@ -998,6 +1122,7 @@ export default function SaleEdit() {
       Number(it.Discount_On_Sale_Price) > 0
         ? it.Discount_Type_On_Sale_Price || "Percentage"
         : itemsValues[i]?.Discount_Type_On_Sale_Price || "Percentage";
+    committedItemRef.current[i] = it.Item_Id;
     setRows((prev) => {
       const updated = [...prev];
       updated[i] = {
@@ -1230,6 +1355,7 @@ export default function SaleEdit() {
     MRP: "",
     Discount_On_MRP_For_Sale_Percentage: "",
     Quantity: "",
+    Free_Quantity: "",
     Sale_Price: "",
     Discount_On_Sale_Price: "",
     Discount_Type_On_Sale_Price: "Percentage",
@@ -1248,33 +1374,35 @@ export default function SaleEdit() {
   const [showTransactionDiscount, setShowTransactionDiscount] = useState(false);
   const [originalSalePrefix, setOriginalSalePrefix] = useState("None");
   const [originalInvoiceNumberPart, setOriginalInvoiceNumberPart] = useState("");
+  const [hasSavedBillingAddress, setHasSavedBillingAddress] = useState(false);
+  const originalPartyNameRef = useRef("");
+  const partyWasCommittedRef = useRef(false);
+  
   useEffect(() => {
     if (sale) {
-      const savedInvoiceNumber =
-        sale?.invoicePartyDetails?.Invoice_Number || "";
 
-      const invoiceMatch =
-        String(savedInvoiceNumber).match(/^(.*?)(\d+)$/);
+      const savedInvoicePrefix =
+        String(
+          sale?.invoicePartyDetails?.Invoice_Number_Prefix ?? ""
+        ).trim() || "None";
 
-      if (invoiceMatch) {
-        const prefix = invoiceMatch[1] || "None";
-        const number = invoiceMatch[2];
+      const savedInvoiceValue =
+        sale?.invoicePartyDetails?.Invoice_Number_Value;
 
-        setInvoicePrefix(prefix);
-        setInvoiceNumberPart(number);
-        setSelectedSalePrefix(prefix);
+      const savedInvoiceNumberPart =
+        savedInvoiceValue === null ||
+          savedInvoiceValue === undefined
+          ? ""
+          : String(savedInvoiceValue);
 
-        // Remember original invoice
-        setOriginalSalePrefix(prefix);
-        setOriginalInvoiceNumberPart(number);
-      } else {
-        setInvoicePrefix("None");
-        setInvoiceNumberPart(savedInvoiceNumber);
-        setSelectedSalePrefix("None");
+      setInvoicePrefix(savedInvoicePrefix);
+      setInvoiceNumberPart(savedInvoiceNumberPart);
+      setSelectedSalePrefix(savedInvoicePrefix);
 
-        setOriginalSalePrefix("None");
-        setOriginalInvoiceNumberPart(savedInvoiceNumber);
-      }
+      setOriginalSalePrefix(savedInvoicePrefix);
+      setOriginalInvoiceNumberPart(savedInvoiceNumberPart);
+
+      setLatestInvoiceNumber(null);
       setIsInvoicePrefixChanged(false);
       originalTaxTypesRef.current = (sale?.items || []).map(
         (item) => item?.Tax_Type || "None"
@@ -1296,12 +1424,33 @@ export default function SaleEdit() {
         savedDiscountPercentage > 0
       );
       setPartySearch(sale.invoicePartyDetails.Party_Name);
+      originalPartyNameRef.current = sale.invoicePartyDetails?.Party_Name?.trim() || "";
+      partyWasCommittedRef.current = false;
+      setCurrentPartyDetails({
+        ...sale.invoicePartyDetails,
+      });
+      setHasSavedBillingAddress(
+        !!sale.invoicePartyDetails?.Billing_Address?.trim()
+      );
+
+      // const matchedParty = parties?.parties?.find(
+      //   (party) =>
+      //     party.Party_Name?.trim().toLowerCase() ===
+      //     sale.invoicePartyDetails?.Party_Name?.trim().toLowerCase()
+      // );
+
+      // setCurrentPartyDetails(matchedParty || null);
 
 
+      // setHasSavedBillingAddress(
+      //   !!matchedParty?.addresses?.some(
+      //     (a) => a.Address_Type === "Billing"
+      //   )
+      // );
 
       const prefilledRows = sale?.items?.length > 0
         ? sale.items.map((item, index) => {
-
+            committedItemRef.current[index] = item.Item_Id || "";
           // Original purchase price saved in this purchase line
           const salePrice = Number(item.Sale_Price) || 0;
 
@@ -1389,14 +1538,13 @@ export default function SaleEdit() {
         MRP: item.MRP || "",
         Discount_On_MRP_For_Sale_Percentage: item.Discount_On_MRP_For_Sale_Percentage || "",
         Quantity: item.Quantity || "",
+        Free_Quantity: item.Free_Quantity || "",
         Item_Unit: item.Item_Unit || "",
         Sale_Price: item.Sale_Price || "",
 
-        Discount_On_Sale_Price:
-          item.Discount_On_Sale_Price || "",
+        Discount_On_Sale_Price: item.Discount_On_Sale_Price || "",
 
-        Discount_Type_On_Sale_Price:
-          item.Discount_Type_On_Sale_Price || "Percentage",
+        Discount_Type_On_Sale_Price: item.Discount_Type_On_Sale_Price || "Percentage",
 
         Tax_Type: item.Tax_Type || "None",
         Tax_Amount: item.Tax_Amount || "",
@@ -1409,6 +1557,7 @@ export default function SaleEdit() {
 
       //  checkbox reflects whether a real round-off was applied
       setIsRoundOff(roundOffFromDb !== 0)
+
       reset({
         Party_Name: sale.invoicePartyDetails?.Party_Name || "",
         Billing_Name: sale.invoicePartyDetails?.Billing_Name || "",
@@ -1416,6 +1565,8 @@ export default function SaleEdit() {
         Billing_Address: sale.invoicePartyDetails?.Billing_Address || "",
         GSTIN: sale.invoicePartyDetails?.GSTIN || "",
         Invoice_Number: sale.invoicePartyDetails?.Invoice_Number || "",
+        Invoice_Number_Prefix: sale.invoicePartyDetails?.Invoice_Number_Prefix || "None",
+        Invoice_Number_Value: sale.invoicePartyDetails?.Invoice_Number_Value || "",
 
         Invoice_Date: toLocalDateString(sale.invoicePartyDetails?.Invoice_Date),
         //  Invoice_Date: sale.invoicePartyDetails?.Invoice_Date,
@@ -1462,7 +1613,7 @@ export default function SaleEdit() {
       })
       setShowSplitBox((sale?.splits?.length || 0) > 1);
     }
-  }, [sale]);
+  }, [sale, parties?.parties]);
   //console.log(sale)
   console.log("Current form values:", formValues);
   console.log("Form errors:", errors);
@@ -1478,28 +1629,34 @@ export default function SaleEdit() {
   }, [sale]);
 
 
-  const salePartyName = sale?.invoicePartyDetails?.Party_Name;
+  // const salePartyName = sale?.invoicePartyDetails?.Party_Name;
 
-  useEffect(() => {
-    if (!salePartyName) return;
-    if (!parties?.parties?.length) return;
+  // useEffect(() => {
+  //   if (!salePartyName) return;
+  //   if (!parties?.parties?.length) return;
 
-    const matchedParty = parties.parties.find(
-      (party) =>
-        party.Party_Name?.trim().toLowerCase() ===
-        salePartyName.trim().toLowerCase()
-    );
+  //   const matchedParty = parties.parties.find(
+  //     (party) =>
+  //       party.Party_Name?.trim().toLowerCase() ===
+  //       salePartyName.trim().toLowerCase()
+  //   );
 
-    console.log("MATCHED EDIT PARTY:", matchedParty);
+  //   console.log("MATCHED EDIT PARTY:", matchedParty);
 
-    setCurrentPartyDetails(matchedParty || null);
-
-  }, [salePartyName, parties?.parties]);
+  //   setCurrentPartyDetails(matchedParty || null);
+  //   setHasSavedBillingAddress(
+  //     !!matchedParty?.addresses?.some(
+  //       (a) => a.Address_Type === "Billing"
+  //     )
+  //   );
+  // }, [salePartyName, parties?.parties]);
+  console.log(hasSavedBillingAddress, "hasSavedBillingAddress")
 
   const calculateTotals = (items = []) => {
     return items.reduce(
       (acc, item) => {
         const qty = Number(item.Quantity) || 0;
+        const freeQuantity = Number(item.Free_Quantity) || 0
         const price = Number(item.Sale_Price) || 0;
 
         const subtotal = qty * price;
@@ -1513,6 +1670,7 @@ export default function SaleEdit() {
             : discountRaw * qty;
 
         acc.totalQty += qty;
+        acc.freeQuantity += freeQuantity
         acc.totalDiscount += discount;
         acc.totalTax += Number(item.Tax_Amount) || 0;
         acc.totalAmount += Number(item.Amount) || 0;
@@ -1521,6 +1679,7 @@ export default function SaleEdit() {
       },
       {
         totalQty: 0,
+        freeQuantity: 0,
         totalDiscount: 0,
         totalTax: 0,
         totalAmount: 0,
@@ -1528,6 +1687,7 @@ export default function SaleEdit() {
     );
   };
   const totals = calculateTotals(itemsValues || []);
+  console.log(totals)
   const sanitizeAmount = (value) => {
     let val = value.replace(/[^0-9.]/g, "");
     const parts = val.split(".");
@@ -1774,16 +1934,20 @@ export default function SaleEdit() {
       // 8. INVALIDATE CACHE
       // =======================================================
 
-     dispatch(
-  saleApi.util.invalidateTags([
-    { type: "Invoice", id: "LATEST" },
-    "Sale",
-  ])
-);
+      dispatch(
+        saleApi.util.invalidateTags([
+          { type: "Invoice", id: "LATEST" },
+          "Sale",
+        ])
+      );
       // dispatch(
       //   saleApi.util.invalidateTags(["Sale"])
       // );
-
+dispatch(
+  reportApi.util.invalidateTags([
+    "DayWiseTransactions",
+  ])
+);
 
       dispatch(
         itemApi.util.invalidateTags([
@@ -1937,7 +2101,7 @@ export default function SaleEdit() {
 
   const showSalePayment = totalAmountWatch > 0;
 
-  //console.log(currentPartyDetails, "currentPartyDetails");
+  console.log(currentPartyDetails, "currentPartyDetails");
 
   const handleOpenScanModal = () => {
     setShowScanCodeModal(true);
@@ -2211,6 +2375,8 @@ export default function SaleEdit() {
 
     setShowScanCodeModal(false);
   };
+  //const containerRef = useRef(null);
+ 
 
   return (
     <>
@@ -2431,288 +2597,707 @@ export default function SaleEdit() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4">
 
 
-                    {/* <div className={`grid grid-cols-1 ${showBillingName ? "sm:grid-cols-3" : "sm:grid-cols-2"} gap-x-6 gap-y-4`}> */}
-                    {/* Party */}
+
+
                     <div className="flex flex-col gap-2 relative party-class">
-                      {/* <span className="whitespace-nowrap active">
-                                    Party
-                                    <span className="text-red-500">*</span>
-                                  </span> */}
+
                       <span className="whitespace-nowrap active">
-                        {currentPartyDetails?.Party_Name === "Cash Sale" ? "Party" : "Party"}
-                        {currentPartyDetails?.Party_Name === "Cash Sale" ? <span className="text-red-500">*</span> : <span className="text-red-500">*</span>}
+                        Party
+                        <span className="text-red-500">*</span>
                       </span>
 
                       <div className="relative w-full">
+
                         <div
                           className="flex flex-row border rounded-md bg-white cursor-pointer"
                           onClick={() => setOpen((prev) => !prev)}
                         >
+
                           <input
                             type="text"
                             id="Party_Name"
                             value={partySearch}
                             onChange={(e) => {
+                              setPartyCursor(null);
+
                               const value = e.target.value;
+
                               setPartySearch(value);
-                              setValue("Party_Name", value, { shouldValidate: true, shouldDirty: true });
+
+                              setValue("Party_Name", value, {
+                                shouldValidate: true,
+                                shouldDirty: true,
+                              });
+
                               setOpen(true);
 
-                              const matchedParty = parties?.parties?.find(
-                                (p) => p.Party_Name.toLowerCase() === value.trim().toLowerCase()
+                              // =====================================================
+                              // FIND EXACT PARTY MATCH
+                              // =====================================================
+
+                              const matchedParty = parties.find(
+                                (p) =>
+                                  p.Party_Name?.toLowerCase() ===
+                                  value.trim().toLowerCase()
                               );
 
-                              if (matchedParty) {
-                                setValue("GSTIN", matchedParty.GSTIN || "", { shouldValidate: true, shouldDirty: true });
-                                const defaultBilling = matchedParty.addresses?.find(
-                                  (a) => a.Address_Type === "Billing" && a.Is_Default
-                                );
-                                setValue("Billing_Address", defaultBilling?.Address_Text || "", { shouldValidate: true, shouldDirty: true });
-                                setCurrentPartyDetails(matchedParty);
-                                // setValue("Phone_Number", matchedParty.Phone_Number || "", {
+                              if (!value.trim()) {
+                                // ===================================================
+                                // PARTY COMPLETELY CLEARED
+                                // ===================================================
+
+                                setValue("GSTIN", "", {
+                                  shouldValidate: true,
+                                  shouldDirty: true,
+                                });
+
+                                // setValue("Billing_Address", "", {
                                 //   shouldValidate: true,
                                 //   shouldDirty: true,
                                 // });
-                                setValue("Billing_Name", matchedParty.Billing_Name || "", { shouldValidate: true, shouldDirty: true });
 
-                              } else {
-                                // typed value doesn't match any known party — treat as new, clear stale data
+                                // setValue("Billing_Name", "", {
+                                //   shouldValidate: true,
+                                //   shouldDirty: true,
+                                // });
+
                                 // setValue("Phone_Number", "", {
                                 //   shouldValidate: true,
                                 //   shouldDirty: true,
                                 // });
 
-                                setValue("GSTIN", "", { shouldValidate: true, shouldDirty: true });
-                                setValue("Billing_Address", "", { shouldValidate: true, shouldDirty: true });
                                 setCurrentPartyDetails(null);
-                                setValue("Billing_Name", "", { shouldValidate: true, shouldDirty: true });
+
+                                return;
+                              }
+
+                              if (matchedParty) {
+                                // ===================================================
+                                // EXACT PARTY MATCH
+                                // ===================================================
+
+                                setValue("GSTIN", matchedParty.GSTIN || "", {
+                                  shouldValidate: true,
+                                  shouldDirty: true,
+                                });
+
+                                // const defaultBilling = matchedParty.addresses?.find(
+                                //   (a) =>
+                                //     a.Address_Type === "Billing" &&
+                                //     a.Is_Default
+                                // );
+
+                                // setValue(
+                                //   "Billing_Address",
+                                //   defaultBilling?.Address_Text || "",
+                                //   {
+                                //     shouldValidate: true,
+                                //     shouldDirty: true,
+                                //   }
+                                // );
+
+                                setCurrentPartyDetails(matchedParty);
+
+                                // setValue(
+                                //   "Billing_Name",
+                                //   matchedParty.Billing_Name || "",
+                                //   {
+                                //     shouldValidate: true,
+                                //     shouldDirty: true,
+                                //   }
+                                // );
+
+                                // DO NOT change Phone_Number here.
+                                // Existing bill phone remains for an exact match.
+
+                              } else {
+                                // ===================================================
+                                // PARTY DOES NOT MATCH
+                                // ===================================================
+
+                                setValue("GSTIN", "", {
+                                  shouldValidate: true,
+                                  shouldDirty: true,
+                                });
+
+                                // setValue("Billing_Address", "", {
+                                //   shouldValidate: true,
+                                //   shouldDirty: true,
+                                // });
+
+                                // setValue("Billing_Name", "", {
+                                //   shouldValidate: true,
+                                //   shouldDirty: true,
+                                // });
+
+                                // Non-matching Party → clear phone
+                                // setValue("Phone_Number", "", {
+                                //   shouldValidate: true,
+                                //   shouldDirty: true,
+                                // });
+
+                                setCurrentPartyDetails(null);
                               }
                             }}
+
                             onClick={(e) => {
                               e.stopPropagation();
                               setOpen(true);
                             }}
+
+                            // onBlur={() => {
+                            //   setTimeout(() => {
+                            //     const typedValue =
+                            //       partySearch?.trim()?.toLowerCase();
+
+                            //     const matchedParty = parties.find(
+                            //       (p) =>
+                            //         p.Party_Name?.toLowerCase() === typedValue
+                            //     );
+
+                            //     if (matchedParty) {
+                            //       setPartyCursor(null);
+                            //       setHasSavedBillingAddress(
+                            //         !!matchedParty.addresses?.some(
+                            //           (a) => a.Address_Type === "Billing"
+                            //         )
+                            //       );
+
+                            //       setPartySearch(matchedParty.Party_Name);
+
+                            //       setValue("Party_Name", matchedParty.Party_Name, {
+                            //         shouldValidate: true,
+                            //         shouldDirty: true,
+                            //       });
+
+                            //       setValue("GSTIN", matchedParty.GSTIN || "", {
+                            //         shouldValidate: true,
+                            //         shouldDirty: true,
+                            //       });
+
+                            //       const defaultBilling = matchedParty.addresses?.find(
+                            //         (a) =>
+                            //           a.Address_Type === "Billing" &&
+                            //           a.Is_Default
+                            //       );
+                            //       const currentBillingAddress =
+                            //         watch("Billing_Address");
+
+                            //       if (!currentBillingAddress?.trim()) {
+                            //         setValue(
+                            //           "Billing_Address",
+                            //           defaultBilling?.Address_Text || "",
+                            //           {
+                            //             shouldValidate: true,
+                            //             shouldDirty: true,
+                            //           }
+                            //         );
+                            //       }
+
+
+                            //       // =========================================
+                            //       // BILLING NAME
+                            //       // =========================================
+
+                            //       if (matchedParty.Billing_Name?.trim()) {
+                            //         setValue("Billing_Name", matchedParty.Billing_Name, {
+                            //           shouldValidate: true,
+                            //           shouldDirty: true,
+                            //         });
+
+                            //       } else if (enableBillingNameOfParties) {
+                            //         setValue("Billing_Name", matchedParty.Party_Name, {
+                            //           shouldValidate: true,
+                            //           shouldDirty: true,
+                            //         });
+
+                            //       } else {
+                            //         setValue("Billing_Name", "", {
+                            //           shouldValidate: true,
+                            //           shouldDirty: true,
+                            //         });
+                            //       }
+                            //       // setValue(
+                            //       //   "Billing_Name",
+                            //       //   matchedParty.Billing_Name || "",
+                            //       //   {
+                            //       //     shouldValidate: true,
+                            //       //     shouldDirty: true,
+                            //       //   }
+                            //       // );
+
+                            //       // =================================================
+                            //       // PHONE
+                            //       // =================================================
+                            //       // If bill phone is empty → use master phone.
+                            //       // If bill phone already exists → keep it.
+
+                            //       // const currentBillPhone =
+                            //       //   watch("Phone_Number");
+
+                            //       // if (!currentBillPhone?.trim()) {
+                            //       //   setValue(
+                            //       //     "Phone_Number",
+                            //       //     matchedParty.Phone_Number || "",
+                            //       //     {
+                            //       //       shouldValidate: true,
+                            //       //       shouldDirty: true,
+                            //       //     }
+                            //       //   );
+                            //       // }
+                            //       setValue(
+                            //         "Phone_Number",
+                            //         matchedParty.Phone_Number || "",
+                            //         {
+                            //           shouldValidate: true,
+                            //           shouldDirty: true,
+                            //         }
+                            //       );
+
+                            //       setCurrentPartyDetails(matchedParty);
+                            //     } else {
+                            //       // =================================================
+                            //       // NO EXACT PARTY MATCH
+                            //       // =================================================
+                            //       setHasSavedBillingAddress(false);
+                            //       setValue("Billing_Name", "", {
+                            //         shouldValidate: true,
+                            //         shouldDirty: true,
+                            //       });
+
+                            //       // Keep phone cleared for non-matching Party
+                            //       setValue("Phone_Number", "", {
+                            //         shouldValidate: true,
+                            //         shouldDirty: true,
+                            //       });
+
+                            //       setCurrentPartyDetails(null);
+                            //     }
+
+                            //     setOpen(false);
+                            //   }, 150);
+                            // }}
                             onBlur={() => {
                               setTimeout(() => {
-                                const typedValue = partySearch?.trim()?.toLowerCase();
-                                const matchedParty = parties?.parties?.find(
-                                  (p) => p.Party_Name.toLowerCase() === typedValue
+                                const typedValue =
+                                  partySearch?.trim()?.toLowerCase();
+
+                                const originalPartyName =
+                                  originalPartyNameRef.current?.trim()?.toLowerCase();
+
+                                const matchedParty = parties.find(
+                                  (p) =>
+                                    p.Party_Name?.trim()?.toLowerCase() === typedValue
                                 );
 
+                                // =====================================================
+                                // EXACT PARTY
+                                // =====================================================
                                 if (matchedParty) {
-                                  setPartySearch(matchedParty.Party_Name);
-                                  // setValue("Phone_Number", matchedParty.Phone_Number || "", {
-                                  //   shouldValidate: true,
-                                  //   shouldDirty: true,
-                                  // });
+                                  setPartyCursor(null);
 
-                                  setValue("Party_Name", matchedParty.Party_Name, { shouldValidate: true, shouldDirty: true });
-                                  setValue("GSTIN", matchedParty.GSTIN || "", { shouldValidate: true, shouldDirty: true });
-                                  const defaultBilling = matchedParty.addresses?.find(
-                                    (a) => a.Address_Type === "Billing" && a.Is_Default
+                                  setHasSavedBillingAddress(
+                                    !!matchedParty.addresses?.some(
+                                      (a) => a.Address_Type === "Billing"
+                                    )
                                   );
-                                  setValue("Billing_Address", defaultBilling?.Address_Text || "", { shouldValidate: true, shouldDirty: true });
+
+                                  setPartySearch(matchedParty.Party_Name);
+
+                                  setValue("Party_Name", matchedParty.Party_Name, {
+                                    shouldValidate: true,
+                                    shouldDirty: true,
+                                  });
+
+                                  setValue("GSTIN", matchedParty.GSTIN || "", {
+                                    shouldValidate: true,
+                                    shouldDirty: true,
+                                  });
+
+                                  // =====================================================
+                                  // DID USER COMMIT A PARTY CHANGE?
+                                  // =====================================================
+
+                                  const isOriginalParty =
+                                    typedValue === originalPartyName;
+
+                                  if (
+                                    partyWasCommittedRef.current ||
+                                    !isOriginalParty
+                                  ) {
+                                    // ===================================================
+                                    // BILLING ADDRESS → MASTER
+                                    // ===================================================
+
+                                    const defaultBilling =
+                                      matchedParty.addresses?.find(
+                                        (a) =>
+                                          a.Address_Type === "Billing" &&
+                                          a.Is_Default
+                                      );
+
+                                    setValue(
+                                      "Billing_Address",
+                                      defaultBilling?.Address_Text || "",
+                                      {
+                                        shouldValidate: true,
+                                        shouldDirty: true,
+                                      }
+                                    );
+
+                                    // ===================================================
+                                    // BILLING NAME → MASTER
+                                    // ===================================================
+
+                                    if (matchedParty.Billing_Name?.trim()) {
+                                      setValue(
+                                        "Billing_Name",
+                                        matchedParty.Billing_Name,
+                                        {
+                                          shouldValidate: true,
+                                          shouldDirty: true,
+                                        }
+                                      );
+                                    } else if (enableBillingNameOfParties) {
+                                      setValue(
+                                        "Billing_Name",
+                                        matchedParty.Party_Name,
+                                        {
+                                          shouldValidate: true,
+                                          shouldDirty: true,
+                                        }
+                                      );
+                                    } else {
+                                      setValue("Billing_Name", "", {
+                                        shouldValidate: true,
+                                        shouldDirty: true,
+                                      });
+                                    }
+
+                                    // ===================================================
+                                    // PHONE → MASTER
+                                    // ===================================================
+
+                                    setValue(
+                                      "Phone_Number",
+                                      matchedParty.Phone_Number || "",
+                                      {
+                                        shouldValidate: true,
+                                        shouldDirty: true,
+                                      }
+                                    );
+                                  }
+
                                   setCurrentPartyDetails(matchedParty);
-                                  setValue("Billing_Name", matchedParty.Billing_Name || "", { shouldValidate: true, shouldDirty: true });
+
                                 } else {
-                                  setValue("Billing_Name", "", { shouldValidate: true, shouldDirty: true });
+                                  // =====================================================
+                                  // NO EXACT PARTY MATCH
+                                  // =====================================================
+
+                                  setHasSavedBillingAddress(false);
+
+                                  // Party was committed as a different/non-existing party
+                                  partyWasCommittedRef.current = true;
+
+                                  setValue("Billing_Name", "", {
+                                    shouldValidate: true,
+                                    shouldDirty: true,
+                                  });
+
+                                  setValue("Billing_Address", "", {
+                                    shouldValidate: true,
+                                    shouldDirty: true,
+                                  });
+
+                                  setValue("Phone_Number", "", {
+                                    shouldValidate: true,
+                                    shouldDirty: true,
+                                  });
+
+                                  setCurrentPartyDetails(null);
                                 }
 
                                 setOpen(false);
                               }, 150);
                             }}
+
                             placeholder="Search By Name/Phone"
+
                             className="w-full outline-none py-1 px-2 text-gray-900"
-                            style={{ marginBottom: 0, marginTop: "4px", border: "none", borderBottom: "none", height: "2rem" }}
+
+                            style={{
+                              marginBottom: 0,
+                              marginTop: "4px",
+                              border: "none",
+                              borderBottom: "none",
+                              height: "2rem",
+                            }}
                           />
+
                           <div className="w-10"></div>
-                          <span className="absolute right-0 px-2 top-1/3 text-gray-700">▼</span>
+
+                          <span className="absolute right-0 px-2 top-1/3 text-gray-700">
+                            ▼
+                          </span>
+
                         </div>
 
                         {open && (
-                          <div className="absolute z-20 flex flex-col mt-1 w-full bg-white border border-gray-300 rounded-md shadow-lg max-h-48 overflow-y-auto">
+                          <div className="absolute z-20 flex flex-col mt-1 w-full bg-white border border-gray-300 rounded-md shadow-lg">
+
                             <span
-                              onClick={() => setShowPartyModal(true)}
-                              className="block px-3 py-2 text-[#4CA1AF] font-medium hover:bg-gray-100 cursor-pointer"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                setShowPartyModal(true);
+                              }}
+                              className="block px-3 py-2 text-[#4CA1AF] font-medium hover:bg-gray-100 cursor-pointer flex-shrink-0"
+                              style={{ borderBottom: "1px solid #f3f4f6" }}
                             >
                               + Add Party
                             </span>
 
-                            {/* {parties?.parties
-                            ?.filter(
-                              (party) =>
-                                party?.Party_Name?.toLowerCase()?.includes(partySearch.toLowerCase()) ||
-                                party?.Phone_Number?.includes(partySearch)
-                            )
-                            .map((party, i) => (
-                              <div
-                                key={i}
-                                onClick={() => {
-                                  setPartySearch(party.Party_Name);
-                                  //setValue("Phone_Number", party.Phone_Number || "", { shouldValidate: true, shouldDirty: true });
-                                  setValue("Party_Name", party.Party_Name, { shouldValidate: true, shouldDirty: true });
-                                  setValue("GSTIN", party.GSTIN || "", { shouldValidate: true, shouldDirty: true });
-                                  const defaultBilling = party.addresses?.find(
-                                    (a) => a.Address_Type === "Billing" && a.Is_Default
-                                  );
-                                  setValue("Billing_Address", defaultBilling?.Address_Text || "", { shouldValidate: true, shouldDirty: true });
-                                  setValue("Billing_Name", party.Billing_Name || "", { shouldValidate: true, shouldDirty: true });
-
-                                  setCurrentPartyDetails(party);
-
-                                  setOpen(false);
-                                }}
-                                className="px-3 py-2 hover:bg-gray-100 cursor-pointer"
-                              >
-                                {party.Party_Name} ({party.Phone_Number})
-                              </div>
-                            ))} */}
-                            {parties?.parties
-                              ?.filter(
-                                (party) =>
-                                  party?.Party_Name?.toLowerCase()?.includes(partySearch.toLowerCase()) ||
-                                  party?.Phone_Number?.includes(partySearch)
-                              )
-                              .map((party, i) => {
-                                const bal = Number(party.Current_Balance ?? 0);
-                                const balColor = bal < 0 ? "#ef4444" : "#16a34a";
-
-                                return (
-                                  <div
-                                    key={i}
-                                    onClick={() => {
-                                      setPartySearch(party.Party_Name);
-                                      setValue("Party_Name", party.Party_Name, { shouldValidate: true, shouldDirty: true });
-                                      setValue("GSTIN", party.GSTIN || "", { shouldValidate: true, shouldDirty: true });
-                                      const defaultBilling = party.addresses?.find(
-                                        (a) => a.Address_Type === "Billing" && a.Is_Default
-                                      );
-                                      setValue("Billing_Address", defaultBilling?.Address_Text || "", { shouldValidate: true, shouldDirty: true });
-                                      setValue("Billing_Name", party.Billing_Name || "", { shouldValidate: true, shouldDirty: true });
-                                      setCurrentPartyDetails(party);
-                                      setOpen(false);
-                                    }}
-                                    className="flex items-center justify-between px-3 py-2 hover:bg-gray-100 cursor-pointer gap-4"
-                                    style={{ borderBottom: "1px solid #f3f4f6" }}
-                                  >
-                                    {/* Left — name + phone */}
-                                    <div className="flex flex-col min-w-0">
-                                      <span className="text-sm text-gray-800 font-medium truncate">
-                                        {party.Party_Name}
-                                      </span>
-                                      <span className="text-xs text-gray-400">
-                                        {party.Phone_Number || "—"}
-                                      </span>
-                                    </div>
-
-                                    {/* Right — balance */}
-                                    <div className="flex flex-col items-end flex-shrink-0">
-                                      <span className="text-xs text-gray-400">Balance</span>
-                                      <span className="text-xs font-semibold" style={{ color: balColor }}>
-                                        ₹{bal.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                      </span>
-                                    </div>
-                                  </div>
+                            <VirtualPartyScrollList
+                              parties={parties}
+                              isFetching={isPartiesFetching}
+                              hasMore={partiesHasMore}
+                              onLoadMore={handlePartyLoadMore}
+                              scrollRef={partyScrollRef}
+                              onSelectParty={(party) => {
+                                partyWasCommittedRef.current = true;
+                                setPartyCursor(null);   // ← ADDED
+                                setHasSavedBillingAddress(
+                                  !!party.addresses?.some(
+                                    (a) => a.Address_Type === "Billing"
+                                  )
                                 );
-                              })}
+                                setPartySearch(party.Party_Name);
 
-                            {parties?.parties?.filter((party) =>
-                              party?.Party_Name?.toLowerCase()?.includes(partySearch.toLowerCase())
-                            ).length === 0 && (
-                                <p className="px-3 py-2 text-gray-500">No Party found</p>
-                              )}
+                                setValue("Party_Name", party.Party_Name, {
+                                  shouldValidate: true,
+                                  shouldDirty: true,
+                                });
+
+                                setValue("GSTIN", party.GSTIN || "", {
+                                  shouldValidate: true,
+                                  shouldDirty: true,
+                                });
+
+                                const defaultBilling = party.addresses?.find(
+                                  (a) => a.Address_Type === "Billing" && a.Is_Default
+                                );
+
+                                setValue("Billing_Address", defaultBilling?.Address_Text || "", {
+                                  shouldValidate: true,
+                                  shouldDirty: true,
+                                });
+
+                                // setValue("Billing_Name", party.Billing_Name || "", {
+                                //   shouldValidate: true,
+                                //   shouldDirty: true,
+                                // });
+                                setValue(
+                                  "Billing_Name",
+                                  party.Billing_Name?.trim()
+                                    ? party.Billing_Name
+                                    : enableBillingNameOfParties
+                                      ? party.Party_Name
+                                      : "",
+                                  {
+                                    shouldValidate: true,
+                                    shouldDirty: true,
+                                  }
+                                );
+                                setValue("Phone_Number", party.Phone_Number || "", {
+                                  shouldValidate: true,
+                                  shouldDirty: true,
+                                });
+
+                                setCurrentPartyDetails(party);
+
+                                setOpen(false);
+                              }}
+                            />
+
                           </div>
                         )}
                       </div>
 
-
-                      {showPartyModal && (
+                      {/* {showPartyModal && (
                         <PartyAddModal
                           onClose={() => setShowPartyModal(false)}
                           onSave={(newParty) => {
+                            setPartyCursor(null);   // ← ADDED
                             setPartySearch(newParty.Party_Name);
 
-                            setValue(
-                              "Party_Name",
-                              newParty.Party_Name,
-                              {
-                                shouldValidate: true,
-                                shouldDirty: true,
-                              }
-                            );
+                            setValue("Party_Name", newParty.Party_Name, {
+                              shouldValidate: true,
+                              shouldDirty: true,
+                            });
 
-                            setValue(
-                              "GSTIN",
-                              newParty.GSTIN || "",
-                              {
-                                shouldValidate: true,
-                                shouldDirty: true,
-                              }
-                            );
+                            setValue("GSTIN", newParty.GSTIN || "", {
+                              shouldValidate: true,
+                              shouldDirty: true,
+                            });
+                            setValue("Phone_Number", newParty.Phone_Number || "", {
+                              shouldValidate: true,
+                              shouldDirty: true,
+                            });
 
-                            setValue(
-                              "Billing_Name",
-                              newParty.Billing_Name || "",
-                              {
-                                shouldValidate: true,
-                                shouldDirty: true,
-                              }
-                            );
+                            setValue("Billing_Name", newParty.Billing_Name || "", {
+                              shouldValidate: true,
+                              shouldDirty: true,
+                            });
 
                             setCurrentPartyDetails(newParty);
 
                             setShowPartyModal(false);
                           }}
                         />
+                      )} */}
+                      {showPartyModal && (
+                        <PartyAddModal
+                          onClose={() => setShowPartyModal(false)}
+                          onSave={(newParty) => {
+                            setPartyCursor(null);
+
+                            // =====================================================
+                            // PARTY NAME
+                            // =====================================================
+                            setPartySearch(newParty.Party_Name);
+
+                            setValue("Party_Name", newParty.Party_Name, {
+                              shouldValidate: true,
+                              shouldDirty: true,
+                            });
+
+                            // =====================================================
+                            // GSTIN
+                            // =====================================================
+                            setValue("GSTIN", newParty.GSTIN || "", {
+                              shouldValidate: true,
+                              shouldDirty: true,
+                            });
+
+                            // =====================================================
+                            // PHONE
+                            // =====================================================
+                            setValue("Phone_Number", newParty.Phone_Number || "", {
+                              shouldValidate: true,
+                              shouldDirty: true,
+                            });
+                            const defaultBilling = newParty.addresses?.find(
+                              (a) => a.Address_Type === "Billing" && a.Is_Default
+                            );
+
+                            setValue("Billing_Address", defaultBilling?.Address_Text || "", {
+                              shouldValidate: true,
+                              shouldDirty: true,
+                            });
+
+
+                            // =====================================================
+                            // BILLING NAME
+                            // =====================================================
+                            // 1. If new party has its own Billing_Name → use it
+                            // 2. Otherwise, if setting is ON → use Party_Name
+                            // 3. Otherwise → keep Billing Name empty
+                            if (newParty.Billing_Name?.trim()) {
+                              setValue("Billing_Name", newParty.Billing_Name, {
+                                shouldValidate: true,
+                                shouldDirty: true,
+                              });
+                            } else if (enableBillingNameOfParties) {
+                              setValue("Billing_Name", newParty.Party_Name, {
+                                shouldValidate: true,
+                                shouldDirty: true,
+                              });
+                            } else {
+                              setValue("Billing_Name", "", {
+                                shouldValidate: true,
+                                shouldDirty: true,
+                              });
+                            }
+
+                            // =====================================================
+                            // CURRENT PARTY
+                            // =====================================================
+                            setCurrentPartyDetails(newParty);
+
+                            // =====================================================
+                            // CLOSE MODAL
+                            // =====================================================
+                            setShowPartyModal(false);
+                          }}
+                        />
+                      )}
+                      {/* =========================
+                        VALIDATION ERROR
+                    ========================= */}
+                      {errors?.Party_Name && (
+                        <p className="text-red-500 text-xs mt-1">
+                          {errors?.Party_Name?.message}
+                        </p>
                       )}
 
-
-                      {/* {saleMode === "Credit" && errors?.Party_Name && (
-                      <p className="text-red-500 text-xs mt-1">{errors?.Party_Name?.message}</p>
-                    )} */}
                     </div>
 
 
-                    {watch("Party_Name")?.trim().toLowerCase() !== "cash sale" && (<div className="flex flex-col gap-2">
-                      <span className="whitespace-nowrap active">
-                        {currentPartyDetails?.Party_Name === "Cash Sale" ? "Billing Name (Optional)" : "Billing Name"}
-                      </span>
+                    {/* Phone Number — compact inline label+input */}
+                    <div className="flex flex-col gap-2">
+
+                      <span className="whitespace-nowrap active">Phone Number</span>
                       <input
-                        type="text"
-                        id="Billing_Name"
-                        {...register("Billing_Name")}
-                        placeholder="Billing Name"
+                        type="tel"
+                        maxLength={10}
+                        id="Phone_Number"
+                        {...register("Phone_Number")}
+                        onChange={(e) => {
+                          const value = e.target.value.replace(/\D/g, "");
+
+                          setValue("Phone_Number", value, {
+                            shouldValidate: true,
+                            shouldDirty: true,
+                          });
+                        }}
+                        placeholder="Phone Number"
                         className="w-full outline-none border-b-2 text-gray-900"
                         style={{ marginBottom: 0 }}
                       />
-                      {errors?.Billing_Name && (
-                        <p className="text-red-500 text-xs">{errors?.Billing_Name?.message}</p>
+
+                      {errors?.Phone_Number && (
+                        <p className="text-red-500 text-xs ">{errors?.Phone_Number?.message}</p>
                       )}
-                    </div>)}
+                    </div>
+
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4">
-                    {/* Phone Number — compact inline label+input */}
 
-                    {/* <div className="flex flex-col gap-2">
+                    {showBillingName && (
+                      <div className="flex flex-col gap-2">
+                        <span className="whitespace-nowrap active">
+                          Billing Name (Optional)
+                        </span>
 
-                    <span className="whitespace-nowrap active">Phone Number</span>
-                    <input
-                      type="tel"
-                      maxLength={10}
-                      id="Phone_Number"
-                      {...register("Phone_Number")}
-                      placeholder="Phone Number"
-                      className="w-full outline-none border-b-2 text-gray-900"
-                      style={{ marginBottom: 0 }}
-                    />
+                        <input
+                          type="text"
+                          id="Billing_Name"
+                          {...register("Billing_Name")}
+                          placeholder="Billing Name"
+                          className="w-full outline-none border-b-2 text-gray-900"
+                          style={{ marginBottom: 0 }}
+                        />
 
-                    {errors?.Phone_Number && (
-                      <p className="text-red-500 text-xs ">{errors?.Phone_Number?.message}</p>
+
+                      </div>
                     )}
-                  </div> */}
+
+                    {/* {watch("Party_Name")?.trim().toLowerCase() !== "cash sale" && ( */}
+
+                    {/* //)} */}
 
                     {/* GSTIN — compact inline label+input, pinned to top */}
-                    {watch("Party_Name")?.trim().toLowerCase() !== "cash sale" && (<div className="flex flex-col gap-2 self-start">
+                    {/* {watch("Party_Name")?.trim().toLowerCase() !== "cash sale" && (<div className="flex flex-col gap-2 self-start">
 
                       <span className="whitespace-nowrap active">GSTIN</span>
                       <input
@@ -2725,10 +3310,194 @@ export default function SaleEdit() {
                         style={{ marginBottom: 0 }}
                         readOnly
                       />
-                    </div>)}
+                    </div>)} */}
 
                     {/* ── ROW 2: Billing Address + GSTIN ── */}
-                    {/* {watch("Party_Name")?.trim().toLowerCase() !== "cash sale" && (
+
+                    {watch("Party_Name")?.trim().toLowerCase() !== "cash sale" && (
+                      //currentPartyDetails?.Party_Name.trim().toLowerCase() !== "cash sale" && (
+                      <div>
+                        {/* Billing Address */}
+                        <div className="flex flex-col gap-2">
+                          <span className="active">Billing Address</span>
+
+                          {(() => {
+                            // 🔹 check if party has ANY billing address saved
+                            // const hasPartyBillingAddress = currentPartyDetails?.addresses?.some(
+                            //   (addr) => addr.Address_Type === "Billing"
+                            // );
+
+                            return (
+                              <textarea
+                                {...register("Billing_Address")}
+                                rows={5}
+                                placeholder="Billing Address"
+                                readOnly={hasSavedBillingAddress}
+                                //readOnly={hasPartyBillingAddress}   // 🔹 readonly if party has a saved address
+                                // onClick={() => {
+                                //   if (hasPartyBillingAddress) {
+                                //     setShowEditPartyModal(true);   // clicking a readonly field opens the modal too
+                                //   }
+                                // }}
+                                className="w-full rounded-md border border-gray-300 px-3 py-2 outline-none resize-none"
+                                style={{
+                                  minHeight: "80px",
+                                  backgroundColor: hasSavedBillingAddress ? "#f9fafb" : "white",
+                                  cursor: hasSavedBillingAddress ? "pointer" : "text",
+                                  //backgroundColor: hasPartyBillingAddress ? "#f9fafb" : "white",
+                                  //cursor: hasPartyBillingAddress ? "pointer" : "text",
+                                }}
+                              />
+                            );
+                          })()}
+
+                          {/* Address has content — show Remove / Change (only when party HAS a saved address) */}
+                          {/* {watch("Billing_Address") && (
+                            // currentPartyDetails?.addresses?.some((a) => a.Address_Type === "Billing") && 
+                            // (
+                            <div className="flex justify-end gap-3 mt-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setValue("Billing_Address", "", {
+                                    shouldDirty: true,
+                                    shouldValidate: true,
+                                  })
+                                }
+                                style={{
+                                  background: "transparent",
+                                  border: "none",
+                                  color: "#ef4444",
+                                  cursor: "pointer",
+                                  fontSize: 13,
+                                }}
+                              >
+                                Remove
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => setShowEditPartyModal(true)}
+                                style={{
+                                  background: "transparent",
+                                  border: "none",
+                                  color: "#4CA1AF",
+                                  cursor: "pointer",
+                                  fontSize: 13,
+                                  fontWeight: 500,
+                                }}
+                              >
+                                Change
+                              </button>
+                            </div>
+                            //)
+                          )} */}
+                          {hasSavedBillingAddress && watch("Billing_Address") && (
+                            <div className="flex justify-end gap-3 mt-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setValue("Billing_Address", "", {
+                                    shouldDirty: true,
+                                    shouldValidate: true,
+                                  })
+                                }
+                                style={{
+                                  background: "transparent",
+                                  border: "none",
+                                  color: "#ef4444",
+                                  cursor: "pointer",
+                                  fontSize: 13,
+                                }}
+                              >
+                                Remove
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => setShowEditPartyModal(true)}
+                                style={{
+                                  background: "transparent",
+                                  border: "none",
+                                  color: "#4CA1AF",
+                                  cursor: "pointer",
+                                  fontSize: 13,
+                                  fontWeight: 500,
+                                }}
+                              >
+                                Change
+                              </button>
+                            </div>
+                          )}
+
+                          {/* Address was just removed OR party has a saved address but field is empty
+                            — offer to pick one from the party */}
+                          {/* {!watch("Billing_Address") &&
+                            currentPartyDetails?.addresses?.some((a) => a.Address_Type === "Billing") && (
+                              <div className="flex justify-end mt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setShowEditPartyModal(true)}
+                                  style={{
+                                    background: "transparent",
+                                    border: "none",
+                                    color: "#4CA1AF",
+                                    cursor: "pointer",
+                                    fontSize: 13,
+                                    fontWeight: 500,
+                                  }}
+                                >
+                                  Select Billing Address
+                                </button>
+                              </div>
+                            )} */}
+                          {hasSavedBillingAddress && !watch("Billing_Address") && (
+                            <div className="flex justify-end mt-1">
+                              <button
+                                type="button"
+                                onClick={() => setShowEditPartyModal(true)}
+                                style={{
+                                  background: "transparent",
+                                  border: "none",
+                                  color: "#4CA1AF",
+                                  cursor: "pointer",
+                                  fontSize: 13,
+                                  fontWeight: 500,
+                                }}
+                              >
+                                Select Billing Address
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+
+
+                  {showEditPartyModal && (
+                    <PartyAddModal
+                      editingParty={true}
+                      partyDetails={currentPartyDetails}
+                      restrictedMode={true}
+                      onClose={() => setShowEditPartyModal(false)}
+                      onSave={(updatedParty) => {
+                        const defaultBilling = updatedParty.addresses?.find(
+                          (a) => a.Address_Type === "Billing" && a.Is_Default
+                        );
+                        setValue("Billing_Address", defaultBilling?.Address_Text || "", { shouldDirty: true, shouldValidate: true });
+                        setShowEditPartyModal(false);
+                        setCurrentPartyDetails(updatedParty);
+                      }}
+                    />
+                  )}
+
+
+
+
+
+                  {/* {watch("Party_Name")?.trim().toLowerCase() !== "cash sale" && (
                     <div>
 
                       
@@ -2804,123 +3573,6 @@ export default function SaleEdit() {
 
                     </div>
                   )} */}
-                    {currentPartyDetails?.Party_Name !== "Cash Sale" && (
-                      <div>
-                        {/* Billing Address */}
-                        <div className="flex flex-col gap-2">
-                          <span className="active">Billing Address</span>
-
-                          {(() => {
-                            // 🔹 check if party has ANY billing address saved
-                            const hasPartyBillingAddress = currentPartyDetails?.addresses?.some(
-                              (addr) => addr.Address_Type === "Billing"
-                            );
-
-                            return (
-                              <textarea
-                                {...register("Billing_Address")}
-                                rows={5}
-                                placeholder="Billing Address"
-                                readOnly={hasPartyBillingAddress}   // 🔹 readonly if party has a saved address
-                                // onClick={() => {
-                                //   if (hasPartyBillingAddress) {
-                                //     setShowEditPartyModal(true);   // clicking a readonly field opens the modal too
-                                //   }
-                                // }}
-                                className="w-full rounded-md border border-gray-300 px-3 py-2 outline-none resize-none"
-                                style={{
-                                  minHeight: "80px",
-                                  backgroundColor: hasPartyBillingAddress ? "#f9fafb" : "white",
-                                  cursor: hasPartyBillingAddress ? "pointer" : "text",
-                                }}
-                              />
-                            );
-                          })()}
-
-                          {/* Address has content — show Remove / Change (only when party HAS a saved address) */}
-                          {watch("Billing_Address") &&
-                            currentPartyDetails?.addresses?.some((a) => a.Address_Type === "Billing") && (
-                              <div className="flex justify-end gap-3 mt-1">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setValue("Billing_Address", "", {
-                                      shouldDirty: true,
-                                      shouldValidate: true,
-                                    })
-                                  }
-                                  style={{
-                                    background: "transparent",
-                                    border: "none",
-                                    color: "#ef4444",
-                                    cursor: "pointer",
-                                    fontSize: 13,
-                                  }}
-                                >
-                                  Remove
-                                </button>
-
-                                <button
-                                  type="button"
-                                  onClick={() => setShowEditPartyModal(true)}
-                                  style={{
-                                    background: "transparent",
-                                    border: "none",
-                                    color: "#4CA1AF",
-                                    cursor: "pointer",
-                                    fontSize: 13,
-                                    fontWeight: 500,
-                                  }}
-                                >
-                                  Change
-                                </button>
-                              </div>
-                            )}
-
-                          {/* Address was just removed OR party has a saved address but field is empty
-                            — offer to pick one from the party */}
-                          {!watch("Billing_Address") &&
-                            currentPartyDetails?.addresses?.some((a) => a.Address_Type === "Billing") && (
-                              <div className="flex justify-end mt-1">
-                                <button
-                                  type="button"
-                                  onClick={() => setShowEditPartyModal(true)}
-                                  style={{
-                                    background: "transparent",
-                                    border: "none",
-                                    color: "#4CA1AF",
-                                    cursor: "pointer",
-                                    fontSize: 13,
-                                    fontWeight: 500,
-                                  }}
-                                >
-                                  Select Billing Address
-                                </button>
-                              </div>
-                            )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-
-
-                  {showEditPartyModal && (
-                    <PartyAddModal
-                      editingParty={true}
-                      partyDetails={currentPartyDetails}
-                      restrictedMode={true}
-                      onClose={() => setShowEditPartyModal(false)}
-                      onSave={(updatedParty) => {
-                        const defaultBilling = updatedParty.addresses?.find(
-                          (a) => a.Address_Type === "Billing" && a.Is_Default
-                        );
-                        setValue("Billing_Address", defaultBilling?.Address_Text || "", { shouldDirty: true, shouldValidate: true });
-                        setShowEditPartyModal(false);
-                        setCurrentPartyDetails(updatedParty);
-                      }}
-                    />
-                  )}
 
                 </div>
 
@@ -2941,10 +3593,10 @@ export default function SaleEdit() {
                   />
                 </div> */}
                   {/* Invoice Number */}
-                  <div className="flex items-center w-full gap-3">
+                  {/* <div className="flex items-center w-full gap-3">
                       <span className="whitespace-nowrap">Invoice Number</span>
 
-                    {/* Prefix Dropdown */}
+                    
                     <div className="relative flex-shrink-0">
                       <select
                         value={selectedSalePrefix}
@@ -2999,7 +3651,6 @@ export default function SaleEdit() {
                       </select>
                     </div>
 
-                    {/* Invoice Number */}
                     <input
                       type="text"
                       value={invoiceNumberPart}
@@ -3016,7 +3667,184 @@ export default function SaleEdit() {
                   </div>
                   {errors?.Invoice_Number && (
                     <p className="text-red-500 text-xs pl-[162px]">{errors?.Invoice_Number?.message}</p>
+                  )} */}
+                  <div className="flex items-center w-full gap-3">
+                    <span
+                      className="whitespace-nowrap"
+                      style={{
+                        flexShrink: 0,
+                      }}
+                    >
+                      Invoice Number
+                    </span>
+
+                    {/* Prefix Dropdown */}
+                    <div className="relative flex-shrink-0">
+                      <select
+                        value={selectedSalePrefix}
+                        onChange={async (e) => {
+                          const prefix = e.target.value;
+
+                          // Same prefix → don't do anything
+                          if (prefix === selectedSalePrefix) {
+                            return;
+                          }
+
+                          setSelectedSalePrefix(prefix);
+                          setInvoicePrefix(prefix);
+                          setIsInvoicePrefixChanged(true);
+
+                          /*
+                           * If switching back to the original prefix
+                           * AND original number is meaningful,
+                           * restore the original invoice number.
+                           *
+                           * 0 / 00 / empty = no meaningful number,
+                           * so those should NOT be restored.
+                           */
+                          if (
+                            prefix === originalSalePrefix &&
+                            originalInvoiceNumberPart !== "" &&
+                            Number(originalInvoiceNumberPart) !== 0
+                          ) {
+                            setInvoiceNumberPart(
+                              originalInvoiceNumberPart
+                            );
+
+                            setValue(
+                              "Invoice_Number_Prefix",
+                              prefix,
+                              {
+                                shouldValidate: true,
+                                shouldDirty: true,
+                              }
+                            );
+
+                            setValue(
+                              "Invoice_Number_Value",
+                              originalInvoiceNumberPart,
+                              {
+                                shouldValidate: true,
+                                shouldDirty: true,
+                              }
+                            );
+
+                            setValue(
+                              "Invoice_Number",
+                              `${prefix === "None"
+                                ? ""
+                                : prefix
+                              }${originalInvoiceNumberPart}`,
+                              {
+                                shouldValidate: true,
+                                shouldDirty: true,
+                              }
+                            );
+
+                            setIsInvoicePrefixChanged(false);
+
+                            return;
+                          }
+
+                          /*
+                           * Different prefix OR original number
+                           * was 0 / 00 / empty.
+                           *
+                           * Fetch the next number for this prefix.
+                           */
+                          try {
+                            setInvoiceNumberPart("");
+                            setLatestInvoiceNumber(null);
+
+                            const result =
+                              await getLatestInvoiceNumber(
+                                prefix,
+                                false
+                              ).unwrap();
+
+                            setLatestInvoiceNumber(result);
+
+                            const nextNumber =
+                              result?.newInvoiceNumber || "";
+
+                            setInvoiceNumberPart(nextNumber);
+
+                            setValue(
+                              "Invoice_Number_Prefix",
+                              prefix,
+                              {
+                                shouldValidate: true,
+                                shouldDirty: true,
+                              }
+                            );
+
+                            setValue(
+                              "Invoice_Number_Value",
+                              nextNumber,
+                              {
+                                shouldValidate: true,
+                                shouldDirty: true,
+                              }
+                            );
+
+                            setValue(
+                              "Invoice_Number",
+                              `${prefix === "None"
+                                ? ""
+                                : prefix
+                              }${nextNumber}`,
+                              {
+                                shouldValidate: true,
+                                shouldDirty: true,
+                              }
+                            );
+                          } catch (error) {
+                            console.error(
+                              "Failed to get latest invoice number:",
+                              error
+                            );
+                          }
+                        }}
+                        className="py-1 border-b-2 border-gray-300"
+                        style={{
+                          marginBottom: 0,
+                          minWidth: "100px",
+                          height: "32px",
+                          border: "1px solid #ccc",
+                        }}
+                      >
+                        {salePrefixes.map((prefix) => (
+                          <option
+                            key={prefix.id}
+                            value={prefix.prefix_name}
+                          >
+                            {prefix.prefix_name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Invoice Number - NOT EDITABLE */}
+                    <input
+                      type="text"
+                      value={invoiceNumberPart}
+                      readOnly
+                      placeholder="Invoice Number"
+                      className="invoice-number-class outline-none text-gray-900 py-1 bg-transparent border-b-2 flex-1 min-w-0"
+                      style={{
+                        marginBottom: 0,
+                        height: "1rem",
+                      }}
+                    />
+                  </div>
+
+                  {errors?.Invoice_Number && (
+                    <p className="text-red-500 text-xs pl-[162px]">
+                      {errors?.Invoice_Number?.message}
+                    </p>
                   )}
+
+
 
                   {/* Invoice Date */}
                   <div className="grid grid-cols-[150px_1fr] items-center gap-3">
@@ -3026,7 +3854,7 @@ export default function SaleEdit() {
                       id="Invoice_Date"
                       {...register("Invoice_Date")}
                       className="invoice-date-class w-full outline-none text-gray-900 border-b-2"
-                      style={{ marginBottom: 0 , height:"1rem"}}
+                      style={{ marginBottom: 0, height: "1rem" }}
                     />
                   </div>
                   {errors?.Invoice_Date && (
@@ -3096,7 +3924,7 @@ export default function SaleEdit() {
                       </th>
                       <th>Category</th>
                       <th>Item</th>
-                      <th>Item_HSN</th>
+                      {enableHSNCode && <th>Item_HSN</th>}
                       {/* <th>MRP</th>
                     <th>Discount On MRP (%)</th> */}
                       {shouldShowMRP && <th>MRP</th>}
@@ -3105,6 +3933,7 @@ export default function SaleEdit() {
                         <th>Discount On MRP (%)</th>
                       )}
                       <th>Qty</th>
+                      {shouldShowFreeQuantity && <th>Free Qty</th>}
                       <th>Unit</th>
                       <th>Price/Unit</th>
                       <th>Discount</th>
@@ -3357,48 +4186,19 @@ export default function SaleEdit() {
                         </td>
 
                         {/* Item Dropdown */}
-                        <td style={{ padding: "0px", width: "20%", position: "relative" }}>
+                        <td
+                          style={{
+                            padding: "0px",
+                            width: shouldShowFreeQuantity ? "18%" : "22%",
+                            position: "relative",
+                          }}
+                        //style={{ padding: "0px", width: "20%", position: "relative" }}
+                        >
                           <div ref={(el) => (itemRefs.current[i] = el)}> {/* ✅ attach ref */}
                             <input
                               type="text"
                               value={rows[i]?.itemSearch || ""}
-                              // onChange={(e) => {
-                              //   const typedValue = e.target.value;
-                              //   handleRowChange(i, "itemSearch", typedValue);
-                              //   handleRowChange(i, "CategoryOpen", false);
-                              //   handleRowChange(i, "unitOpen", false);
-                              //   // setValue(`items.${i}.Item_Name`, typedValue);
-                              //   handleRowChange(i, "isHSNLocked", false);
-                              //   handleRowChange(i, "isExistingItem", false);
-                              //   handleRowChange(i, "isUnitLocked", false);
 
-                              //   const exists = items?.items?.find(
-                              //     (it) => it.Item_Name.trim().toLowerCase() === typedValue.toLowerCase()
-                              //   );
-                              //   if (exists) {
-                              //     setValue(`items.${i}.Item_Name`, typedValue, { shouldValidate: true });
-                              //     //setValue(`items.${i}.Item_Id`, exists.Item_Id, { shouldValidate: true }); // ✅ re-link if it matches another real item
-                              //     handleRowChange(i, "isExistingItem", true);
-                              //   } else {
-                              //     setValue(`items.${i}.Item_Name`, typedValue, { shouldValidate: true });  // ✅ keep typed value (not "")
-                              //     //setValue(`items.${i}.Item_Id`, "", { shouldValidate: false });           // ✅ detach old Item_Id → backend treats as new item
-                              //     handleRowChange(i, "isExistingItem", false);
-
-                              //     handleRowChange(i, "Primary_Unit", null);
-                              //     handleRowChange(i, "Secondary_Unit", null);
-                              //     handleRowChange(i, "Available_Units", []);
-                              //   }
-                              //   // if (exists) {
-                              //   //   // ✅ Only store if it's a valid item
-                              //   //   setValue(`items.${i}.Item_Name`, typedValue, { shouldValidate: true });
-                              //   //   handleRowChange(i, "isExistingItem", true);
-                              //   // } else {
-                              //   //   // ❌ Clear Item_Name in RHF to trigger error
-                              //   //   setValue(`items.${i}.Item_Name`, "", { shouldValidate: true });
-                              //   //   handleRowChange(i, "isExistingItem", false);
-                              //   // }
-                              //   //handleRowChange(i, "isExistingItem", exists); // false if new item
-                              // }}
                               onChange={(e) => {
                                 const typedValue = e.target.value;
                                 setActiveItemRow(i);
@@ -3416,86 +4216,18 @@ export default function SaleEdit() {
                                     shouldDirty: true,
                                   }
                                 );
+             
 
-                                handleRowChange(i, "isHSNLocked", false);
-                                handleRowChange(i, "isExistingItem", false);
-                                handleRowChange(i, "isUnitLocked", false);
+                                // handleRowChange(i, "isHSNLocked", false);
+                                // handleRowChange(i, "isExistingItem", false);
+                                // handleRowChange(i, "isUnitLocked", false);
 
-                                // Clear previously selected item details
-                                handleRowChange(i, "Primary_Unit", null);
-                                handleRowChange(i, "Secondary_Unit", null);
-                                handleRowChange(i, "Available_Units", []);
+                                // // Clear previously selected item details
+                                // handleRowChange(i, "Primary_Unit", null);
+                                // handleRowChange(i, "Secondary_Unit", null);
+                                // handleRowChange(i, "Available_Units", []);
                               }}
-                              // onBlur={() => {
-                              //   setTimeout(() => {
-                              //     const typedValue = rows[i]?.itemSearch?.trim() || "";
-                              //     if (!typedValue) return;
 
-                              //     const matchedItem = items?.items?.find(
-                              //       (it) => it.Item_Name.trim().toLowerCase() === typedValue.toLowerCase()
-                              //     );
-
-                              //     if (matchedItem) {
-                              //       // ✅ auto-fill exactly like clicking from dropdown
-                              //       setRows((prev) => {
-                              //         const updated = [...prev];
-                              //         updated[i] = {
-                              //           ...updated[i],
-                              //           itemSearch: matchedItem.Item_Name,   // normalize display
-                              //           Item_Category: matchedItem.Item_Category || "",
-                              //           Item_HSN: matchedItem.Item_HSN || "",
-                              //           categorySearch: matchedItem.Item_Category || "",
-                              //           isExistingItem: true,
-                              //           isHSNLocked: false,
-                              //           isUnitLocked: false,
-                              //           itemOpen: false,
-                              //           Primary_Unit: matchedItem.Primary_Unit || null,
-                              //           Secondary_Unit: matchedItem.Secondary_Unit || null,
-                              //           Conversion_Rate: matchedItem.Conversion_Rate || null,
-
-                              //           // ✅ ONLY CURRENT MASTER AVAILABLE UNITS
-                              //           Available_Units: Array.isArray(matchedItem.Available_Units)
-                              //             ? matchedItem.Available_Units
-                              //             : [],
-                              //         };
-                              //         return updated;
-                              //       });
-
-                              //       setValue(`items.${i}.Item_Name`, matchedItem.Item_Name, { shouldValidate: true, shouldDirty: true });
-                              //       setValue(`items.${i}.Item_Category`, matchedItem.Item_Category, { shouldValidate: true, shouldDirty: true });
-                              //       setValue(`items.${i}.Item_HSN`, matchedItem.Item_HSN, { shouldValidate: true, shouldDirty: true });
-                              //       setValue(`items.${i}.Sale_Price`, matchedItem.Sale_Price || 0, { shouldValidate: true, shouldDirty: true });
-                              //       //setValue(`items.${i}.Item_Unit`, matchedItem.Item_Unit, { shouldValidate: true, shouldDirty: true });
-                              //       setValue(`items.${i}.Item_Unit`, matchedItem.Primary_Unit || "", { shouldValidate: true, shouldDirty: true });
-                              //       baseSalePriceRef.current[i] = Number(matchedItem.Sale_Price) || 0;
-                              //       baseSaleUnitRef.current[i] = matchedItem.Primary_Unit || "";
-                              //       const { Tax_Amount, Amount, Total_Amount, Balance_Due } = calculateRowAmount(
-                              //         {
-                              //           ...itemsValues[i],
-                              //           Item_Name: matchedItem.Item_Name,
-                              //           Sale_Price: matchedItem.Sale_Price || 0,
-                              //           Quantity: itemsValues[i]?.Quantity || 1,
-                              //         },
-                              //         i,
-                              //         itemsValues
-                              //       );
-
-                              //       setValue(`items.${i}.Tax_Amount`, Tax_Amount, { shouldValidate: true, shouldDirty: true });
-                              //       setValue(`items.${i}.Amount`, Amount, { shouldValidate: true, shouldDirty: true });
-                              //       syncTotalsAfterItemChange();
-                              //       // setValue("Total_Amount", Total_Amount, { shouldValidate: true, shouldDirty: true });
-                              //       // setValue("Balance_Due", Balance_Due, { shouldValidate: true, shouldDirty: true });
-                              //     } else {
-                              //       // no match — close dropdown
-                              //       handleRowChange(i, "itemOpen", false);
-                              //     }
-                              //   }, 150); // small delay so click-from-dropdown fires first
-                              // }}
-                              // onClick={() => {
-                              //   handleRowChange(i, "itemOpen", true);
-                              //   handleRowChange(i, "unitOpen", false);
-                              //   handleRowChange(i, "CategoryOpen", false);
-                              // }}
                               onBlur={() => {
                                 setTimeout(async () => {
                                   const typedValue =
@@ -3512,22 +4244,19 @@ export default function SaleEdit() {
                                   // This preserves existing transaction values.
                                   // =====================================================
 
-                                  const currentRow =
-                                    itemsValues[i] || {};
+                                  const currentRow = itemsValues[i] || {};
 
                                   // Original item currently belonging to this transaction row.
                                   // If the user deletes the name and types the same item again,
                                   // Item_Id lets us recognize that it is the same item.
-                                  const existingItemId =
-                                    currentRow.Item_Id || "";
-
+                                  //const existingItemId =currentRow.Item_Id || "";
+                                  const committedItemId = committedItemRef.current[i] || "";
                                   try {
                                     // ===================================================
                                     // EXACT ITEM LOOKUP FROM BACKEND
                                     // ===================================================
 
-                                    const response =
-                                      await getItemByName(typedValue).unwrap();
+                                    const response = await getItemByName(typedValue).unwrap();
 
                                     const matchedItem = response?.item;
 
@@ -3535,27 +4264,120 @@ export default function SaleEdit() {
                                     // NO EXACT ITEM FOUND
                                     // ===================================================
 
-                                    if (!matchedItem?.Item_Id) {
-                                      handleRowChange(
-                                        i,
-                                        "itemOpen",
-                                        false
-                                      );
-                                      return;
-                                    }
+                                    // if (!matchedItem?.Item_Id) {
+                                    //   handleRowChange(
+                                    //     i,
+                                    //     "itemOpen",
+                                    //     false
+                                    //   );
+                                    //   return;
+                                    // }
                                     // masterMrpDiscountRef.current[i] =
                                     //   Number(matchedItem?.Discount_On_MRP_For_Sale) > 0
                                     //     ? Number(matchedItem.Discount_On_MRP_For_Sale)
                                     //     : "";
+                                    if (!matchedItem?.Item_Id) {
+                                      committedItemRef.current[i] = "";
 
+                                      setValue(`items.${i}.Item_Id`, "", {
+                                        shouldValidate: true,
+                                        shouldDirty: true,
+                                      });
+
+                                      setValue(`items.${i}.Item_Category`, "", {
+                                        shouldValidate: true,
+                                        shouldDirty: true,
+                                      });
+
+                                      setValue(`items.${i}.Item_HSN`, "", {
+                                        shouldValidate: true,
+                                        shouldDirty: true,
+                                      });
+
+                                      setValue(`items.${i}.Sale_Price`, "", {
+                                        shouldValidate: true,
+                                        shouldDirty: true,
+                                      });
+                                      // setValue(`items.${i}.Discount_On_Purchase_Price`, "", {
+                                      //   shouldValidate: true,
+                                      //   shouldDirty: true,
+                                      // });
+
+                                      // setValue(`items.${i}.Discount_Type_On_Purchase_Price`, "Percentage", {
+                                      //   shouldValidate: true,
+                                      //   shouldDirty: true,
+                                      // });
+                                      setValue(`items.${i}.Tax_Amount`, "", {
+                                        shouldValidate: true,
+                                        shouldDirty: true,
+                                      });
+                                      setValue(`items.${i}.Amount`, "", {
+                                        shouldValidate: true,
+                                        shouldDirty: true,
+                                      });
+
+                                      setValue(`items.${i}.Tax_Type`, "None", {
+                                        shouldValidate: true,
+                                        shouldDirty: true,
+                                      });
+
+                                      setValue(`items.${i}.MRP`, "", {
+                                        shouldValidate: true,
+                                        shouldDirty: true,
+                                      });
+
+                                      // Clear Sale Discount for non-existing item
+                                      setValue(`items.${i}.Discount_On_Sale_Price`, "", {
+                                        shouldValidate: true,
+                                        shouldDirty: true,
+                                      });
+                                      setValue(`items.${i}.Discount_Type_On_Sale_Price`, "Percentage",
+                                        {
+                                          shouldValidate: true,
+                                          shouldDirty: true,
+                                        });
+
+                                      // setValue(`items.${i}.Item_Unit`, "", {
+                                      //   shouldValidate: true,
+                                      //   shouldDirty: true,
+                                      // });
+                                      // setRows((prev) => {
+                                      //   const updated = [...prev];
+
+                                      //   updated[i] = {
+                                      //     ...updated[i],
+                                      //     Purchase_Price: "",
+                                      //     Tax_Amount: "",
+                                      //   };
+
+                                      //   return updated;
+                                      // });
+
+                                      handleRowChange(i, "isExistingItem", false);
+                                      handleRowChange(i, "Primary_Unit", null);
+                                      handleRowChange(i, "Secondary_Unit", null);
+                                      handleRowChange(i, "Available_Units", []);
+                                      handleRowChange(i, "itemOpen", false);
+
+                                      return;
+                                    }
+                                    const isSameCommittedItem =
+                                      committedItemId &&
+                                      String(committedItemId) === String(matchedItem?.Item_Id);
+
+                                    console.log("DISCOUNT DEBUG", {
+                                      committedItemId,
+                                      matchedItemId: matchedItem?.Item_Id,
+                                      isSameCommittedItem,
+                                      transactionDiscount: currentRow.Discount_On_Sale_Price,
+                                      masterDiscount: matchedItem?.Discount_On_Sale_Price,
+                                    })
                                     // ===================================================
                                     // CHECK WHETHER THIS IS THE SAME ITEM
                                     // THAT WAS ALREADY IN THIS TRANSACTION ROW
                                     // ===================================================
 
-                                    const isSameExistingItem =
-                                      existingItemId &&
-                                      matchedItem.Item_Id === existingItemId;
+
 
                                     // ===================================================
                                     // MASTER MRP / MRP DISCOUNT
@@ -3593,7 +4415,7 @@ export default function SaleEdit() {
                                     //     ? historicalMRPDiscount
                                     //     : masterMRPDiscount;
                                     const resolvedMRPDiscount =
-                                      isSameExistingItem && historicalMRPDiscount > 0
+                                      isSameCommittedItem && historicalMRPDiscount > 0
                                         ? historicalMRPDiscount
                                         : masterMRPDiscount;
 
@@ -3632,14 +4454,16 @@ export default function SaleEdit() {
                                     // ===================================================
 
                                     const resolvedMRP =
-                                      isSameExistingItem
+                                      //isSameExistingItem
+                                      isSameCommittedItem
                                         ? (currentRow.MRP ?? "")
                                         : masterMRP;
 
 
 
                                     const resolvedSalePrice =
-                                      isSameExistingItem
+                                      //isSameExistingItem
+                                      isSameCommittedItem
                                         ? (currentRow.Sale_Price ?? "")
                                         : calculatedMasterSalePrice;
 
@@ -3672,23 +4496,32 @@ export default function SaleEdit() {
                                         )
                                         : "Percentage";
 
-                                    const resolvedSaleDiscount =
-                                      isSameExistingItem
-                                        ? (
-                                          currentRow
-                                            .Discount_On_Sale_Price ?? ""
-                                        )
-                                        : masterSaleDiscount;
+                                    // const resolvedSaleDiscount =
+                                    //   //isSameExistingItem
+                                    //   isSameCommittedItem
+                                    //     ? (
+                                    //       currentRow.Discount_On_Sale_Price ?? ""
+                                    //     )
+                                    //     : masterSaleDiscount;
 
-                                    const resolvedSaleDiscountType =
-                                      isSameExistingItem
-                                        ? (
-                                          currentRow
-                                            .Discount_Type_On_Sale_Price ||
-                                          "Percentage"
-                                        )
-                                        : masterSaleDiscountType;
+                                    // const resolvedSaleDiscountType =
+                                    //   //isSameExistingItem
+                                    //   isSameCommittedItem
+                                    //     ? (
+                                    //       currentRow
+                                    //         .Discount_Type_On_Sale_Price ||
+                                    //       "Percentage"
+                                    //     )
+                                    //     : masterSaleDiscountType;
+                                    const resolvedSaleDiscount = isSameCommittedItem
+                                      ? currentRow.Discount_On_Sale_Price ?? ""
+                                      : masterSaleDiscount;
 
+                                    const resolvedSaleDiscountType = isSameCommittedItem
+                                      ? currentRow.Discount_Type_On_Sale_Price || "Percentage"
+                                      : masterSaleDiscountType;
+
+                                    committedItemRef.current[i] = matchedItem.Item_Id;
                                     // ===================================================
                                     // UPDATE ROW
                                     // ===================================================
@@ -3756,6 +4589,14 @@ export default function SaleEdit() {
 
                                         Discount_Type_On_Sale_Price:
                                           resolvedSaleDiscountType,
+
+                                        // Discount_On_Sale_Price: currentRow.Discount_On_Sale_Price ??
+                                        //   "",
+
+                                        // // ✅ add_purchase_items
+                                        // Discount_Type_On_Sale_Price:
+                                        //   currentRow.Discount_Type_On_Sale_Price ||
+                                        //   "Percentage",
                                       };
 
                                       return updated;
@@ -3783,18 +4624,41 @@ export default function SaleEdit() {
                                       }
                                     );
 
+                                    // setValue(
+                                    //   `items.${i}.Item_Category`,
+                                    //   matchedItem.Item_Category || "",
+                                    //   {
+                                    //     shouldValidate: true,
+                                    //     shouldDirty: true,
+                                    //   }
+                                    // );
                                     setValue(
                                       `items.${i}.Item_Category`,
-                                      matchedItem.Item_Category || "",
+                                      isSameCommittedItem
+                                        ? currentRow.Item_Category ?? ""
+                                        : matchedItem.Item_Category || "",
                                       {
                                         shouldValidate: true,
                                         shouldDirty: true,
                                       }
                                     );
 
+                                    // setValue(
+                                    //   `items.${i}.Item_HSN`,
+                                    //   matchedItem.Item_HSN || "",
+                                    //   {
+                                    //     shouldValidate: true,
+                                    //     shouldDirty: true,
+                                    //   }
+                                    // );
                                     setValue(
                                       `items.${i}.Item_HSN`,
-                                      matchedItem.Item_HSN || "",
+
+                                      isSameCommittedItem
+                                        ? currentRow.Item_HSN ?? ""
+                                        : matchedItem.Item_HSN || "",
+
+
                                       {
                                         shouldValidate: true,
                                         shouldDirty: true,
@@ -3824,14 +4688,7 @@ export default function SaleEdit() {
                                     // NEW ITEM   → master discount
                                     // ===================================================
 
-                                    // setValue(
-                                    //   `items.${i}.Discount_On_MRP_For_Sale_Percentage`,
-                                    //   resolvedMRPDiscount,
-                                    //   {
-                                    //     shouldValidate: true,
-                                    //     shouldDirty: true,
-                                    //   }
-                                    // );
+
                                     setValue(
                                       `items.${i}.Discount_On_MRP_For_Sale_Percentage`,
                                       showMRP && calculateSalePriceFromMRP
@@ -3873,6 +4730,7 @@ export default function SaleEdit() {
                                     setValue(
                                       `items.${i}.Discount_On_Sale_Price`,
                                       resolvedSaleDiscount,
+                                      //currentRow.Discount_On_Sale_Price ?? "",
                                       {
                                         shouldValidate: true,
                                         shouldDirty: true,
@@ -3882,6 +4740,7 @@ export default function SaleEdit() {
                                     setValue(
                                       `items.${i}.Discount_Type_On_Sale_Price`,
                                       resolvedSaleDiscountType,
+                                      //currentRow.Discount_Type_On_Sale_Price ||"Percentage",
                                       {
                                         shouldValidate: true,
                                         shouldDirty: true,
@@ -3931,10 +4790,14 @@ export default function SaleEdit() {
                                     // Otherwise use master primary unit.
                                     // ===================================================
 
+                                    // const selectedUnit =
+                                    //   currentRow.Item_Unit ||
+                                    //   matchedItem.Primary_Unit ||
+                                    //   "";
                                     const selectedUnit =
-                                      currentRow.Item_Unit ||
-                                      matchedItem.Primary_Unit ||
-                                      "";
+                                      isSameCommittedItem
+                                        ? currentRow.Item_Unit || ""
+                                        : matchedItem.Primary_Unit || "";
 
                                     setValue(
                                       `items.${i}.Item_Unit`,
@@ -3970,25 +4833,28 @@ export default function SaleEdit() {
                                       Item_Name:
                                         matchedItem.Item_Name || "",
 
-                                      Item_Category:
-                                        matchedItem.Item_Category || "",
+                                      //Item_Category:matchedItem.Item_Category || "",
 
-                                      Item_HSN:
-                                        matchedItem.Item_HSN || "",
+                                      //Item_HSN:matchedItem.Item_HSN || "",
+                                      Item_Category: isSameCommittedItem
+                                        ? currentRow.Item_Category ?? ""
+                                        : matchedItem.Item_Category || "",
 
+
+                                      Item_HSN: isSameCommittedItem
+                                        ? currentRow.Item_HSN ?? ""
+                                        : matchedItem.Item_HSN || "",
                                       // ==============================================
                                       // RESOLVED SALE PRICE
                                       // ==============================================
 
-                                      Sale_Price:
-                                        resolvedSalePrice,
+                                      Sale_Price: resolvedSalePrice,
 
                                       // ==============================================
                                       // EXISTING QUANTITY
                                       // ==============================================
 
-                                      Quantity:
-                                        resolvedQuantity,
+                                      Quantity: resolvedQuantity,
 
                                       // ==============================================
                                       // RESOLVED UNIT
@@ -4006,6 +4872,14 @@ export default function SaleEdit() {
 
                                       Discount_Type_On_Sale_Price:
                                         resolvedSaleDiscountType,
+                                      // Discount_On_Sale_Price:
+                                      //   currentRow.Discount_On_Sale_Price ??
+                                      //   "",
+
+                                      // // ✅ add_purchase_items
+                                      // Discount_Type_On_Sale_Price:
+                                      //   currentRow.Discount_Type_On_Sale_Price ||
+                                      //   "Percentage",
 
                                       // ==============================================
                                       // EXISTING TAX
@@ -4070,17 +4944,87 @@ export default function SaleEdit() {
                                       false
                                     );
 
-                                  } catch (err) {
-                                    console.error(
-                                      "❌ Item name lookup failed:",
-                                      err
-                                    );
+                                  }
+                                  // catch (err) {
+                                  //   console.error(
+                                  //     "❌ Item name lookup failed:",
+                                  //     err
+                                  //   );
 
-                                    handleRowChange(
-                                      i,
-                                      "itemOpen",
-                                      false
-                                    );
+                                  //   handleRowChange(
+                                  //     i,
+                                  //     "itemOpen",
+                                  //     false
+                                  //   );
+                                  // }
+                                  catch (err) {
+                                    console.error("❌ Item name lookup failed:", err);
+
+                                    committedItemRef.current[i] = "";
+
+                                    setValue(`items.${i}.Item_Id`, "", {
+                                      shouldValidate: true,
+                                      shouldDirty: true,
+                                    });
+
+                                    setValue(`items.${i}.Item_Category`, "", {
+                                      shouldValidate: true,
+                                      shouldDirty: true,
+                                    });
+
+                                    setValue(`items.${i}.Item_HSN`, "", {
+                                      shouldValidate: true,
+                                      shouldDirty: true,
+                                    });
+
+
+                                    setValue(`items.${i}.Sale_Price`, "", {
+                                      shouldValidate: true,
+                                      shouldDirty: true,
+                                    });
+
+                                    setValue(`items.${i}.MRP`, "", {
+                                      shouldValidate: true,
+                                      shouldDirty: true,
+                                    });
+
+                                    // setValue(`items.${i}.Item_Unit`, "", {
+                                    //   shouldValidate: true,
+                                    //   shouldDirty: true,
+                                    // });
+
+                                    setValue(`items.${i}.Tax_Amount`, "", {
+                                      shouldValidate: true,
+                                      shouldDirty: true,
+                                    });
+
+                                    setValue(`items.${i}.Amount`, "", {
+                                      shouldValidate: true,
+                                      shouldDirty: true,
+                                    });
+
+                                    setValue(`items.${i}.Tax_Type`, "None", {
+                                      shouldValidate: true,
+                                      shouldDirty: true,
+                                    });
+                                    // Clear Sale Discount for non-existing item
+                                    setValue(`items.${i}.Discount_On_Sale_Price`, "", {
+                                      shouldValidate: true,
+                                      shouldDirty: true,
+                                    });
+                                    setValue(`items.${i}.Discount_Type_On_Sale_Price`, "Percentage",
+                                      {
+                                        shouldValidate: true,
+                                        shouldDirty: true,
+                                      });
+                                    baseSalePriceRef.current[i] = 0;
+                                    baseSaleUnitRef.current[i] = "";
+
+                                    handleRowChange(i, "isExistingItem", false);
+                                    handleRowChange(i, "Primary_Unit", null);
+                                    handleRowChange(i, "Secondary_Unit", null);
+                                    handleRowChange(i, "Available_Units", []);
+                                    handleRowChange(i, "itemOpen", false);
                                   }
                                 }, 150);
                               }}
@@ -4158,6 +5102,7 @@ export default function SaleEdit() {
                                     calculateSalePriceFromMRP && mrp > 0
                                       ? (mrp - (mrp * mrpDiscount) / 100).toFixed(2)
                                       : (it.Sale_Price || 0);
+                                  committedItemRef.current[i] = it.Item_Id;
                                   setRows((prev) => {
                                     const updated = [...prev];
                                     updated[i] = {
@@ -4521,7 +5466,7 @@ export default function SaleEdit() {
                         </td>
 
                         {/*HSN Code */}
-                        <td style={{ padding: "0px", width: "8%" }}>
+                        {enableHSNCode && (<td style={{ padding: "0px", width: "8%" }}>
                           <input
                             type="text"
 
@@ -4539,202 +5484,9 @@ export default function SaleEdit() {
                               {errors.items[i].Item_HSN.message}
                             </p>
                           )}
-                        </td>
+                        </td>)}
                         {/*MRP */}
-                        {/* <td style={{ padding: "0px", width: "6%" }}>
-                        <div className="d-flex align-items-center">
-                          <input
-                            type="text"
-                            className="form-control"
-                            style={{ width: "100%", marginBottom: "0px" }}
-                            {...register(`items.${i}.MRP`)}
-                            onChange={(e) => {
-                              let val = e.target.value;
 
-                              // allow digits and one dot
-                              val = val.replace(/[^0-9.]/g, "");
-
-                              // keep only first dot
-                              const parts = val.split(".");
-                              if (parts.length > 2) {
-                                val = parts[0] + "." + parts.slice(1).join("");
-                              }
-
-                              // max 2 decimals
-                              if (val.includes(".")) {
-                                const [int, dec] = val.split(".");
-                                val = int + "." + dec.slice(0, 2);
-                              }
-                              if (val === "") {
-                                setValue(`items.${i}.MRP`, "", {
-                                  shouldValidate: true,
-                                  shouldDirty: true,
-                                });
-
-                                setValue(
-                                  `items.${i}.Discount_On_MRP_For_Sale_Percentage`,
-                                  "",
-                                  {
-                                    shouldValidate: true,
-                                    shouldDirty: true,
-                                  }
-                                );
-
-                                return;
-                              }
-
-                              setValue(`items.${i}.MRP`, val, {
-                                shouldValidate: true,
-                                shouldDirty: true,
-                              });
-
-                              // ==========================================
-                              // RECALCULATE SALE PRICE FROM MRP + MASTER DISCOUNT
-                              // ==========================================
-
-                              const mrpNum = Number(val) || 0;
-
-                              // const discountNum =
-                              //   Number(
-                              //     itemsValues[i]?.Discount_On_MRP_For_Sale_Percentage
-                              //   ) || 0;
-                              const discountNum =
-                                Number(masterMrpDiscountRef.current[i]) > 0
-                                  ? Number(masterMrpDiscountRef.current[i])
-                                  : 0;
-                              if (mrpNum > 0 && discountNum > 0) {
-                                setValue(
-                                  `items.${i}.Discount_On_MRP_For_Sale_Percentage`,
-                                  discountNum,
-                                  {
-                                    shouldValidate: true,
-                                    shouldDirty: true,
-                                  }
-                                );
-                              }
-
-                              if (mrpNum > 0) {
-                                const calculatedSalePrice =
-                                  mrpNum - (mrpNum * discountNum) / 100;
-
-                                setValue(
-                                  `items.${i}.Sale_Price`,
-                                  calculatedSalePrice.toFixed(2),
-                                  {
-                                    shouldValidate: true,
-                                    shouldDirty: true,
-                                  }
-                                );
-                                const { Tax_Amount, Amount } = calculateRowAmount(
-                                  {
-                                    ...itemsValues[i],
-
-                                    Sale_Price: calculatedSalePrice.toFixed(2),
-                                  },
-                                  i,
-                                  itemsValues
-                                );
-
-                                setValue(`items.${i}.Tax_Amount`, Tax_Amount, {
-                                  shouldValidate: true,
-                                  shouldDirty: true,
-                                });
-
-                                setValue(`items.${i}.Amount`, Amount, {
-                                  shouldValidate: true,
-                                  shouldDirty: true,
-                                });
-
-                                syncTotalsAfterItemChange();
-                              }
-                            }}
-                            onBlur={(e) => {
-                              if (Number(e.target.value) === 0) {
-                                e.target.value = "";
-
-                                setValue(`items.${i}.MRP`, "", {
-                                  shouldValidate: true,
-                                  shouldDirty: true,
-                                });
-                                setValue(
-                                  `items.${i}.Discount_On_MRP_For_Sale_Percentage`,
-                                  "",
-                                  {
-                                    shouldValidate: true,
-                                    shouldDirty: true,
-                                  });
-                              }
-                            }}
-
-                            placeholder="MRP"
-                          />
-
-
-
-                        </div>
-                        {errors?.items?.[i]?.MRP && (
-                          <p className="text-red-500 text-xs mt-1">
-                            {errors.items[i].MRP.message}
-                          </p>
-                        )}
-                      </td>
-                      <td style={{ padding: "0px", width: "6%" }}>
-                        <div className="d-flex align-items-center">
-                          <input
-                            type="text"
-                            className="form-control"
-                            readOnly
-                            style={{ width: "100%", marginBottom: "0px" }}
-                            {...register(`items.${i}.Discount_On_MRP_For_Sale_Percentage`)}
-                          // onChange={(e) => {
-                          //   let val = e.target.value;
-
-                          //   // ✅ allow digits and one dot
-                          //   val = val.replace(/[^0-9.]/g, "");
-
-                          //   // ✅ if more than one dot, keep only the first
-                          //   const parts = val.split(".");
-                          //   if (parts.length > 2) {
-                          //     val = parts[0] + "." + parts.slice(1).join(""); // collapse extra dots
-                          //   }
-
-                          //   // ✅ limit to 2 decimal places
-                          //   if (val.includes(".")) {
-                          //     const [int, dec] = val.split(".");
-                          //     val = int + "." + dec.slice(0, 2);
-                          //   }
-
-                          //   //const displayValue = Number(val) === 0 ? "" : val;
-
-                          //   //e.target.value = displayValue;
-                          //   setValue(`items.${i}.MRP`, val,
-                          //     { shouldValidate: true, shouldDirty: true });
-
-
-                          // }}
-                          // onBlur={(e) => {
-                          //   if (Number(e.target.value) === 0) {
-                          //     e.target.value = "";
-
-                          //     setValue(`items.${i}.MRP`, "", {
-                          //       shouldValidate: true,
-                          //       shouldDirty: true,
-                          //     });
-                          //   }
-                          // }}
-
-                          //placeholder="MRP"
-                          />
-
-
-
-                        </div>
-                        {/* {errors?.items?.[i]?.MRP && (
-                            <p className="text-red-500 text-xs mt-1">
-                              {errors.items[i].MRP.message}
-                            </p>
-                          )} 
-                      </td> */}
                         {shouldShowMRP && (
                           <td style={{ padding: "0px", width: "6%" }}>
                             <div className="d-flex align-items-center">
@@ -4952,6 +5704,39 @@ export default function SaleEdit() {
                             </p>
                           )}
                         </td>
+
+                        {shouldShowFreeQuantity && (
+                          <td style={{ padding: "0px", width: "4%" }}>
+                            <input
+                              type="text"
+                              className="form-control"
+                              style={{ width: "100%" }}
+                              {...register(`items.${i}.Free_Quantity`)}
+                              onChange={(e) => {
+                                let value = e.target.value;
+
+                                value = value
+                                  .replace(/[^0-9.]/g, "")
+                                  .replace(/(\..*)\./g, "$1");
+
+                                if (value.includes(".")) {
+                                  const [whole, decimal] = value.split(".");
+                                  value = `${whole}.${decimal.slice(0, 2)}`;
+                                }
+
+                                setValue(
+                                  `items.${i}.Free_Quantity`,
+                                  value,
+                                  {
+                                    shouldValidate: true,
+                                    shouldDirty: true,
+                                  }
+                                );
+                              }}
+                              placeholder="Free"
+                            />
+                          </td>
+                        )}
 
 
 
@@ -5789,7 +6574,12 @@ export default function SaleEdit() {
                         />
                       </td> */}
                         {/* Tax Amount Entry */}
-                        <td style={{ padding: "0px", width: "12%" }}>
+                        <td
+                          style={{
+                            padding: "0px",
+                            width: shouldShowFreeQuantity ? "8%" : "10%"
+                          }}
+                        >
                           <Controller
                             control={control}
                             name={`items.${i}.Tax_Type`}
@@ -5801,6 +6591,10 @@ export default function SaleEdit() {
                                 <select
                                   {...field}
                                   className="form-select bg-gray-100 text-gray-700"
+                                  style={{
+                                    fontSize: showFreeQuantity ? "10px" : "12px",
+                                    padding: "2px 4px",
+                                  }}
                                   onChange={(e) => {
                                     field.onChange(e);
 
@@ -5889,7 +6683,7 @@ export default function SaleEdit() {
                         </td>
 
                         {/* Amount */}
-                        <td style={{ width: "8%" }}>
+                        <td style={{ width: "16%" }}>
                           <input
                             type="text"
                             className="form-control"
@@ -5905,7 +6699,7 @@ export default function SaleEdit() {
                     <tr>
                       <td colSpan={2}></td>
                       <td>Total</td>
-                      <td></td>
+                      {enableHSNCode && <td></td>}
                       {shouldShowMRP && <td></td>}
 
                       {/* MRP Discount column */}
@@ -5916,6 +6710,9 @@ export default function SaleEdit() {
                       <td className="text-right">
                         {totals.totalQty}
                       </td>
+                      {shouldShowFreeQuantity && (<td className="text-right">
+                        {totals.freeQuantity}
+                      </td>)}
 
                       <td></td>
                       <td></td>
@@ -6640,7 +7437,7 @@ export default function SaleEdit() {
                 padding: "8px",
               }}
             >
-              <button
+              {/* <button
                 type="button"
 
                 onClick={() => {
@@ -6673,14 +7470,14 @@ export default function SaleEdit() {
                 style={{ backgroundColor: "#4CA1AF" }}
               >
                 Cancel
-              </button>
+              </button> */}
               <button
                 type="submit"
                 disabled={formValues.errorCount > 0 || isEditingSale}
                 className=" text-white font-bold py-2 px-4 rounded"
                 style={{ backgroundColor: "#4CA1AF" }}
               >
-                {isEditingSale ? "Updating..." : "Update Sale"}
+                {isEditingSale ? "Saving..." : "Save"}
               </button>
             </div>
           </form>
@@ -7145,3 +7942,457 @@ export default function SaleEdit() {
               </div>
 
             </div> */}
+
+
+
+
+
+
+
+
+
+{/* <div className="flex flex-col gap-2 relative party-class">
+                     
+                      <span className="whitespace-nowrap active">
+                        {currentPartyDetails?.Party_Name === "Cash Sale" ? "Party" : "Party"}
+                        {currentPartyDetails?.Party_Name === "Cash Sale" ? <span className="text-red-500">*</span> : <span className="text-red-500">*</span>}
+                      </span>
+
+                      <div className="relative w-full">
+                        <div
+                          className="flex flex-row border rounded-md bg-white cursor-pointer"
+                          onClick={() => setOpen((prev) => !prev)}
+                        >
+                          <input
+                            type="text"
+                            id="Party_Name"
+                            value={partySearch}
+                            onChange={(e) => {
+                              const value = e.target.value;
+                              setPartySearch(value);
+                              setValue("Party_Name", value, { shouldValidate: true, shouldDirty: true });
+                              setOpen(true);
+
+                              const matchedParty = parties?.parties?.find(
+                                (p) => p.Party_Name.toLowerCase() === value.trim().toLowerCase()
+                              );
+
+                              if (matchedParty) {
+                                setValue("GSTIN", matchedParty.GSTIN || "", { shouldValidate: true, shouldDirty: true });
+                                const defaultBilling = matchedParty.addresses?.find(
+                                  (a) => a.Address_Type === "Billing" && a.Is_Default
+                                );
+                                setValue("Billing_Address", defaultBilling?.Address_Text || "", { shouldValidate: true, shouldDirty: true });
+                                setCurrentPartyDetails(matchedParty);
+                                // setValue("Phone_Number", matchedParty.Phone_Number || "", {
+                                //   shouldValidate: true,
+                                //   shouldDirty: true,
+                                // });
+                                setValue("Billing_Name", matchedParty.Billing_Name || "", { shouldValidate: true, shouldDirty: true });
+
+                              } else {
+                               
+
+                                setValue("GSTIN", "", { shouldValidate: true, shouldDirty: true });
+                                setValue("Billing_Address", "", { shouldValidate: true, shouldDirty: true });
+                                setCurrentPartyDetails(null);
+                                setValue("Billing_Name", "", { shouldValidate: true, shouldDirty: true });
+                              }
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpen(true);
+                            }}
+                            onBlur={() => {
+                              setTimeout(() => {
+                                const typedValue = partySearch?.trim()?.toLowerCase();
+                                const matchedParty = parties?.parties?.find(
+                                  (p) => p.Party_Name.toLowerCase() === typedValue
+                                );
+
+                                if (matchedParty) {
+                                  setPartySearch(matchedParty.Party_Name);
+                                  // setValue("Phone_Number", matchedParty.Phone_Number || "", {
+                                  //   shouldValidate: true,
+                                  //   shouldDirty: true,
+                                  // });
+
+                                  setValue("Party_Name", matchedParty.Party_Name, { shouldValidate: true, shouldDirty: true });
+                                  setValue("GSTIN", matchedParty.GSTIN || "", { shouldValidate: true, shouldDirty: true });
+                                  const defaultBilling = matchedParty.addresses?.find(
+                                    (a) => a.Address_Type === "Billing" && a.Is_Default
+                                  );
+                                  setValue("Billing_Address", defaultBilling?.Address_Text || "", { shouldValidate: true, shouldDirty: true });
+                                  setCurrentPartyDetails(matchedParty);
+                                  setValue("Billing_Name", matchedParty.Billing_Name || "", { shouldValidate: true, shouldDirty: true });
+                                } else {
+                                  setValue("Billing_Name", "", { shouldValidate: true, shouldDirty: true });
+                                }
+
+                                setOpen(false);
+                              }, 150);
+                            }}
+                            placeholder="Search By Name/Phone"
+                            className="w-full outline-none py-1 px-2 text-gray-900"
+                            style={{ marginBottom: 0, marginTop: "4px", border: "none", borderBottom: "none", height: "2rem" }}
+                          />
+                          <div className="w-10"></div>
+                          <span className="absolute right-0 px-2 top-1/3 text-gray-700">▼</span>
+                        </div>
+
+                        {open && (
+                          <div className="absolute z-20 flex flex-col mt-1 w-full bg-white border border-gray-300 rounded-md shadow-lg max-h-48 overflow-y-auto">
+                            <span
+                              onClick={() => setShowPartyModal(true)}
+                              className="block px-3 py-2 text-[#4CA1AF] font-medium hover:bg-gray-100 cursor-pointer"
+                            >
+                              + Add Party
+                            </span>
+
+                           
+                            {parties?.parties
+                              ?.filter(
+                                (party) =>
+                                  party?.Party_Name?.toLowerCase()?.includes(partySearch.toLowerCase()) ||
+                                  party?.Phone_Number?.includes(partySearch)
+                              )
+                              .map((party, i) => {
+                                const bal = Number(party.Current_Balance ?? 0);
+                                const balColor = bal < 0 ? "#ef4444" : "#16a34a";
+
+                                return (
+                                  <div
+                                    key={i}
+                                    onClick={() => {
+                                      setPartySearch(party.Party_Name);
+                                      setValue("Party_Name", party.Party_Name, { shouldValidate: true, shouldDirty: true });
+                                      setValue("GSTIN", party.GSTIN || "", { shouldValidate: true, shouldDirty: true });
+                                      const defaultBilling = party.addresses?.find(
+                                        (a) => a.Address_Type === "Billing" && a.Is_Default
+                                      );
+                                      setValue("Billing_Address", defaultBilling?.Address_Text || "", { shouldValidate: true, shouldDirty: true });
+                                      setValue("Billing_Name", party.Billing_Name || "", { shouldValidate: true, shouldDirty: true });
+                                      setCurrentPartyDetails(party);
+                                      setOpen(false);
+                                    }}
+                                    className="flex items-center justify-between px-3 py-2 hover:bg-gray-100 cursor-pointer gap-4"
+                                    style={{ borderBottom: "1px solid #f3f4f6" }}
+                                  >
+                                  
+                                    <div className="flex flex-col min-w-0">
+                                      <span className="text-sm text-gray-800 font-medium truncate">
+                                        {party.Party_Name}
+                                      </span>
+                                      <span className="text-xs text-gray-400">
+                                        {party.Phone_Number || "—"}
+                                      </span>
+                                    </div>
+
+                                   
+                                    <div className="flex flex-col items-end flex-shrink-0">
+                                      <span className="text-xs text-gray-400">Balance</span>
+                                      <span className="text-xs font-semibold" style={{ color: balColor }}>
+                                        ₹{bal.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+
+                            {parties?.parties?.filter((party) =>
+                              party?.Party_Name?.toLowerCase()?.includes(partySearch.toLowerCase())
+                            ).length === 0 && (
+                                <p className="px-3 py-2 text-gray-500">No Party found</p>
+                              )}
+                          </div>
+                        )}
+                      </div>
+
+
+                      {showPartyModal && (
+                        <PartyAddModal
+                          onClose={() => setShowPartyModal(false)}
+                          onSave={(newParty) => {
+                            setPartySearch(newParty.Party_Name);
+
+                            setValue(
+                              "Party_Name",
+                              newParty.Party_Name,
+                              {
+                                shouldValidate: true,
+                                shouldDirty: true,
+                              }
+                            );
+
+                            setValue(
+                              "GSTIN",
+                              newParty.GSTIN || "",
+                              {
+                                shouldValidate: true,
+                                shouldDirty: true,
+                              }
+                            );
+
+                            setValue(
+                              "Billing_Name",
+                              newParty.Billing_Name || "",
+                              {
+                                shouldValidate: true,
+                                shouldDirty: true,
+                              }
+                            );
+
+                            setCurrentPartyDetails(newParty);
+
+                            setShowPartyModal(false);
+                          }}
+                        />
+                      )}
+
+
+                     
+                    </div> */}
+{/* <div className="flex flex-col gap-2 relative party-class">
+
+  <span className="whitespace-nowrap active">
+    Party
+    <span className="text-red-500">*</span>
+  </span>
+
+  <div className="relative w-full" ref={containerRef}>
+    <div
+      className="flex flex-row border rounded-md bg-white cursor-pointer"
+      onClick={() => setOpen((prev) => !prev)}
+    >
+      <input
+        type="text"
+        id="Party_Name"
+        value={partySearch}
+       onChange={(e) => {
+  const value = e.target.value;
+
+  setPartySearch(value);
+
+  setValue("Party_Name", value, {
+    shouldValidate: true,
+    shouldDirty: true,
+  });
+
+  setOpen(true);
+
+  // When completely cleared → start from first page
+  if (!value.trim()) {
+      setPartySearch("");
+    setPartyCursor(null);
+
+    setValue("GSTIN", "", {
+      shouldValidate: true,
+      shouldDirty: true,
+    });
+
+    setValue("Billing_Address", "", {
+      shouldValidate: true,
+      shouldDirty: true,
+    });
+
+    setValue("Billing_Name", "", {
+      shouldValidate: true,
+      shouldDirty: true,
+    });
+
+    setCurrentPartyDetails(null);
+
+  setOpen(true);
+    return;
+  }
+
+  const matchedParty = parties.find(
+    (p) =>
+      p.Party_Name?.toLowerCase() ===
+      value.trim().toLowerCase()
+  );
+
+  if (matchedParty) {
+    setValue("GSTIN", matchedParty.GSTIN || "", {
+      shouldValidate: true,
+      shouldDirty: true,
+    });
+
+    const defaultBilling = matchedParty.addresses?.find(
+      (a) =>
+        a.Address_Type === "Billing" &&
+        a.Is_Default
+    );
+
+    setValue(
+      "Billing_Address",
+      defaultBilling?.Address_Text || "",
+      {
+        shouldValidate: true,
+        shouldDirty: true,
+      }
+    );
+
+    setCurrentPartyDetails(matchedParty);
+
+    setValue(
+      "Billing_Name",
+      matchedParty.Billing_Name || "",
+      {
+        shouldValidate: true,
+        shouldDirty: true,
+      }
+    );
+  } else {
+    setValue("GSTIN", "", {
+      shouldValidate: true,
+      shouldDirty: true,
+    });
+
+    setValue("Billing_Address", "", {
+      shouldValidate: true,
+      shouldDirty: true,
+    });
+
+    setValue("Billing_Name", "", {
+      shouldValidate: true,
+      shouldDirty: true,
+    });
+
+    setCurrentPartyDetails(null);
+  }
+}}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen(true);
+        }}
+        // onBlur={() => {
+        //   setTimeout(() => {
+        //     const typedValue = partySearch?.trim()?.toLowerCase();
+        //     const matchedParty = parties.find(
+        //       (p) => p.Party_Name.toLowerCase() === typedValue
+        //     );
+
+        //     if (matchedParty) {
+        //       setPartySearch(matchedParty.Party_Name);
+        //       setValue("Party_Name", matchedParty.Party_Name, { shouldValidate: true, shouldDirty: true });
+        //       setValue("GSTIN", matchedParty.GSTIN || "", { shouldValidate: true, shouldDirty: true });
+        //       const defaultBilling = matchedParty.addresses?.find(
+        //         (a) => a.Address_Type === "Billing" && a.Is_Default
+        //       );
+        //       setValue("Billing_Address", defaultBilling?.Address_Text || "", { shouldValidate: true, shouldDirty: true });
+        //       setCurrentPartyDetails(matchedParty);
+        //       setValue("Billing_Name", matchedParty.Billing_Name || "", { shouldValidate: true, shouldDirty: true });
+        //     } else {
+        //       setValue("Billing_Name", "", { shouldValidate: true, shouldDirty: true });
+        //     }
+
+        //     setOpen(false);
+        //   }, 150);
+        // }}
+        placeholder="Search By Name/Phone"
+        className="w-full outline-none py-1 px-2 text-gray-900"
+        style={{ marginBottom: 0, marginTop: "4px", border: "none", borderBottom: "none", height: "2rem" }}
+      />
+      <div className="w-10"></div>
+      <span className="absolute right-0 px-2 top-1/3 text-gray-700">▼</span>
+    </div>
+
+    {open && (
+      <div
+        className="absolute z-20 flex flex-col mt-1 w-full bg-white border border-gray-300 rounded-md shadow-lg"
+        style={{
+          height: Math.min(
+            44 + parties.length * 56 + (partiesHasMore ? 30 : 0),
+            260
+          ),
+          minHeight: 44 + 56,
+           overflow: "hidden",   // ← add this
+        }}
+       
+      >
+        
+        <span
+          onClick={() => setShowPartyModal(true)}
+          className="block px-3 py-2 text-[#4CA1AF] font-medium hover:bg-gray-100 cursor-pointer flex-shrink-0"
+          style={{ borderBottom: "1px solid #f3f4f6" }}
+        >
+          + Add Party
+        </span>
+
+     
+        <div style={{ flex: 1, minHeight: 0 }}>
+          <VirtualScrollList
+          
+            ref={virtualPartyListRef}
+            items={parties}
+            rowHeight={56}
+            height="100%"
+            onLoadMore={handlePartyLoadMore}
+            isFetching={isPartiesFetching}
+            hasMore={partiesHasMore}
+            getItemKey={(party) => party.Party_Id}
+            emptyMessage="No Party found"
+            endMessage="— End of parties —"
+            renderRow={(party) => {
+              const bal = Number(party.Current_Balance ?? 0);
+              const balColor = bal < 0 ? "#ef4444" : "#16a34a";
+
+              return (
+                <div
+                  key={party.Party_Id}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setPartySearch(party.Party_Name);
+                    setValue("Party_Name", party.Party_Name, { shouldValidate: true, shouldDirty: true });
+                    setValue("GSTIN", party.GSTIN || "", { shouldValidate: true, shouldDirty: true });
+                    const defaultBilling = party.addresses?.find(
+                      (a) => a.Address_Type === "Billing" && a.Is_Default
+                    );
+                    setValue("Billing_Address", defaultBilling?.Address_Text || "", { shouldValidate: true, shouldDirty: true });
+                    setValue("Billing_Name", party.Billing_Name || "", { shouldValidate: true, shouldDirty: true });
+                    setCurrentPartyDetails(party);
+                    setOpen(false);
+                  }}
+                  className="flex items-center justify-between px-3 py-2 hover:bg-gray-100 cursor-pointer gap-4"
+                  style={{ borderBottom: "1px solid #f3f4f6", minHeight: 56, boxSizing: "border-box" }}
+                >
+                  <div className="flex flex-col min-w-0">
+                    <span className="text-sm text-gray-800 font-medium truncate">
+                      {party.Party_Name}
+                    </span>
+                    <span className="text-xs text-gray-400">
+                      {party.Phone_Number || "—"}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col items-end flex-shrink-0">
+                    <span className="text-xs text-gray-400">Balance</span>
+                    <span className="text-xs font-semibold" style={{ color: balColor }}>
+                      ₹{bal.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                  </div>
+                </div>
+              );
+            }}
+          />
+        </div>
+      </div>
+    )}
+  </div>
+
+  {showPartyModal && (
+    <PartyAddModal
+      onClose={() => setShowPartyModal(false)}
+      onSave={(newParty) => {
+        setPartySearch(newParty.Party_Name);
+        setValue("Party_Name", newParty.Party_Name, { shouldValidate: true, shouldDirty: true });
+        setValue("GSTIN", newParty.GSTIN || "", { shouldValidate: true, shouldDirty: true });
+        setValue("Billing_Name", newParty.Billing_Name || "", { shouldValidate: true, shouldDirty: true });
+        setCurrentPartyDetails(newParty);
+        setShowPartyModal(false);
+      }}
+    />
+  )}
+
+</div> */}
