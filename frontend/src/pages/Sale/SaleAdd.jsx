@@ -6145,34 +6145,35 @@ export default function SaleAdd() {
                               <input
                                 type="text"
                                 className="form-control text-end"
+                                readOnly
                                 style={{
                                   marginBottom: 0,
                                   backgroundColor: "#f3f4f6",
                                 }}
                                 {...register("Huid_Charges_Amount")}
-                                onChange={(e) => {
-                                  let val = e.target.value.replace(/[^0-9.]/g, "");
+                                // onChange={(e) => {
+                                //   let val = e.target.value.replace(/[^0-9.]/g, "");
 
-                                  const parts = val.split(".");
-                                  if (parts.length > 2) {
-                                    val = parts[0] + "." + parts.slice(1).join("");
-                                  }
+                                //   const parts = val.split(".");
+                                //   if (parts.length > 2) {
+                                //     val = parts[0] + "." + parts.slice(1).join("");
+                                //   }
 
-                                  if (val.includes(".")) {
-                                    const [int, dec] = val.split(".");
-                                    val = int + "." + dec.slice(0, 2);
-                                  }
+                                //   if (val.includes(".")) {
+                                //     const [int, dec] = val.split(".");
+                                //     val = int + "." + dec.slice(0, 2);
+                                //   }
 
-                                  e.target.value = val;
+                                //   e.target.value = val;
 
-                                  setValue("Huid_Charges_Amount", val, {
-                                    shouldValidate: true,
-                                    shouldDirty: true,
-                                  });
+                                //   setValue("Huid_Charges_Amount", val, {
+                                //     shouldValidate: true,
+                                //     shouldDirty: true,
+                                //   });
 
-                                  // Immediately update Total_Amount and Balance_Due
-                                  syncTotalsAfterItemChange();
-                                }}
+                                //   // Immediately update Total_Amount and Balance_Due
+                                //   syncTotalsAfterItemChange();
+                                // }}
                               />
                             </div>
 
