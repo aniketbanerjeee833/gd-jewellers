@@ -78,7 +78,12 @@ const saleSchema = z
     // =========================================
 
     Sale_Mode: z.enum(["Credit", "Cash"]).default("Credit"),
-
+     Sale_Category: z
+      .string()
+      .trim()
+      .min(1, "Sale category is required"),
+    
+    Sale_Per_Unit_Price: optionalDigitsOnly("Rate Per Gram"),
     Party_Name: z
       .string()
       .trim()

@@ -1281,6 +1281,8 @@ const addSale = async (req, res, next) => {
 
     const {
       Sale_Mode,
+      Sale_Category,
+      Sale_Per_Unit_Price,
       Party_Name,
       Billing_Name,
       Phone_Number,
@@ -1417,65 +1419,70 @@ const addSale = async (req, res, next) => {
       }
     }
 
+    // If only Cash is selected and amount is empty,
+    // automatically consider the full invoice amount as Cash.
+    // if (
+    //   validSplits.length === 1 &&
+    //   validSplits[0].Payment_Type === "Cash" &&
+    //   validSplits[0].Amount <= 0
+    // ) {
+    //   validSplits[0].Amount = netPayable;
+    // }
+
     // =========================================================
     // 5. TOTAL RECEIVED AND BALANCE DUE
     // =========================================================
 
-    // =========================================================
-// 5. TOTAL RECEIVED AND BALANCE DUE
-// =========================================================
+    let totalReceived;
+    let balanceDue;
 
-let totalReceived;
-let balanceDue;
+    if (saleMode === "Cash") {
+      totalReceived = netPayable;
+      balanceDue = 0;
 
-if (saleMode === "Cash") {
-  totalReceived = netPayable;
-  balanceDue = 0;
+      if (netPayable > 0) {
+        const splitsSum = validSplits.reduce(
+          (sum, split) => sum + (Number(split.Amount) || 0),
+          0
+        );
 
-  if (netPayable > 0) {
-    const splitsSum = validSplits.reduce(
-      (sum, split) => sum + (Number(split.Amount) || 0),
-      0
-    );
+        if (
+          Math.round(splitsSum * 100) !==
+          Math.round(netPayable * 100)
+        ) {
+          await connection.rollback();
 
-    if (
-      Math.round(splitsSum * 100) !==
-      Math.round(netPayable * 100)
-    ) {
-      await connection.rollback();
+          return res.status(400).json({
+            success: false,
+            message:
+              splitsSum < netPayable
+                ? "Cash sale must be fully paid."
+                : "Payment exceeds the net payable amount.",
+          });
+        }
+      }
+    } else {
+      totalReceived = validSplits.reduce(
+        (sum, split) => sum + (Number(split.Amount) || 0),
+        0
+      );
 
-      return res.status(400).json({
-        success: false,
-        message:
-          splitsSum < netPayable
-            ? "Cash sale must be fully paid."
-            : "Payment exceeds the net payable amount.",
-      });
+      balanceDue = Math.max(0, netPayable - totalReceived);
     }
-  }
-} else {
-  totalReceived = validSplits.reduce(
-    (sum, split) => sum + (Number(split.Amount) || 0),
-    0
-  );
-
-  balanceDue = Math.max(0, netPayable - totalReceived);
-}
 
     // =========================================================
     // 6. PAYMENT VALIDATION
     // =========================================================
 
     //if (totalReceived > totalAmount) 
-    if (totalReceived > netPayable)
-      {
+    if (totalReceived > netPayable) {
       await connection.rollback();
 
       return res.status(400).json({
         success: false,
         //message:"Received amount should be less than or equal to Total Amount",
-       message: "Received amount should be less than or equal to Net Payable"
-      
+        message: "Received amount should be less than or equal to Net Payable"
+
       });
     }
 
@@ -1505,7 +1512,8 @@ if (saleMode === "Cash") {
 
         return res.status(400).json({
           success: false,
-          message: "Party is required for a Credit sale.",
+          //message: "Party is required for a Credit sale.",
+          message: "Party is required for a  sale."
         });
       }
 
@@ -1827,6 +1835,8 @@ if (saleMode === "Cash") {
          Delivery_Date,
          Financial_Year,
          State_Of_Supply,
+         Sale_Category,
+         Sale_Per_Unit_Price,
 
          Tax_Type,
          Making_Charges_Percentage,
@@ -1850,7 +1860,7 @@ if (saleMode === "Cash") {
        )
        VALUES (
          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW()
+         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?, NOW(), NOW()
        )`,
       [
         Party_Id,
@@ -1865,6 +1875,8 @@ if (saleMode === "Cash") {
         Delivery_Date || null,
         activeFY,
         cleanValue(State_Of_Supply),
+        Sale_Category,
+        normalizeNumber(Sale_Per_Unit_Price) ?? 0,
 
         cleanValue(Tax_Type) || "None",
         normalizeNumber(Making_Charges_Percentage),
@@ -1898,25 +1910,25 @@ if (saleMode === "Cash") {
     );
 
     // =========================================================
-// 14. INSERT SALE EXCHANGES
-// =========================================================
+    // 14. INSERT SALE EXCHANGES
+    // =========================================================
 
-for (const exchange of validExchanges) {
-  if (
-    exchange.Quantity <= 0 ||
-    exchange.Rate < 0 ||
-    exchange.Amount < 0
-  ) {
-    await connection.rollback();
+    for (const exchange of validExchanges) {
+      if (
+        exchange.Quantity <= 0 ||
+        exchange.Rate < 0 ||
+        exchange.Amount < 0
+      ) {
+        await connection.rollback();
 
-    return res.status(400).json({
-      success: false,
-      message: `Invalid exchange details for ${exchange.Item_Name}.`,
-    });
-  }
+        return res.status(400).json({
+          success: false,
+          message: `Invalid exchange details for ${exchange.Item_Name}.`,
+        });
+      }
 
-  await connection.execute(
-    `INSERT INTO add_sale_exchanges
+      await connection.execute(
+        `INSERT INTO add_sale_exchanges
     (
       Sale_Id,
       Item_Name,
@@ -1927,15 +1939,15 @@ for (const exchange of validExchanges) {
       updated_at
     )
     VALUES (?, ?, ?, ?, ?, NOW(), NOW())`,
-    [
-      newSaleId,
-      exchange.Item_Name,
-      exchange.Quantity,
-      exchange.Rate,
-      exchange.Amount,
-    ]
-  );
-}
+        [
+          newSaleId,
+          exchange.Item_Name,
+          exchange.Quantity,
+          exchange.Rate,
+          exchange.Amount,
+        ]
+      );
+    }
 
     // =========================================================
     // 15. PAYMENT SPLITS
@@ -2054,25 +2066,42 @@ for (const exchange of validExchanges) {
       // -------------------------------------------------------
 
       if (itemRows.length === 0) {
-        const [itemResult] = await connection.execute(
-          `INSERT INTO add_item
-           (
-             Item_Name,
-             Item_HSN,
-             Item_Category,
-             Sale_Price,
-             created_at,
-             updated_at
-           )
-           VALUES (?, ?, ?, ?, NOW(), NOW())`,
-          [
-            Item_Name.trim(),
-            cleanValue(Item_HSN),
-            null,
-            //cleanValue(Item_Category) || "",
-            salePrice,
-          ]
-        );
+        const [itemResult] = 
+  //       await connection.execute(
+  //         `INSERT INTO add_item
+  //  (
+  //    Item_Name,
+  //    Item_HSN,
+  //    Item_Category,
+  //    Sale_Price,
+  //    created_at,
+  //    updated_at
+  //  )
+  //  VALUES (?, ?, ?, ?, NOW(), NOW())`,
+  //         [
+  //           Item_Name.trim(),
+  //           cleanValue(Item_HSN),
+  //            Sale_Category,
+  //           salePrice,
+  //         ]
+  //       );
+  await connection.execute(
+  `INSERT INTO add_item
+   (
+     Item_Name,
+     Item_HSN,
+     Item_Category,
+     Sale_Price,
+     created_at,
+     updated_at
+   )
+   VALUES (?, ?, ?, NULL, NOW(), NOW())`,
+  [
+    Item_Name.trim(),
+    cleanValue(Item_HSN),
+    Sale_Category,
+  ]
+);
 
         const itemIdNum = itemResult.insertId;
 
@@ -2097,22 +2126,35 @@ for (const exchange of validExchanges) {
         }
 
         // Update descriptive item master fields only.
-        await connection.execute(
-          `UPDATE add_item
-           SET
-             Item_HSN = ?,
-             Item_Category = ?,
-             Sale_Price = ?,
-             updated_at = NOW()
-           WHERE Item_Id = ?`,
-          [
-            cleanValue(Item_HSN),
-            null,
-            //cleanValue(Item_Category),
-            salePrice,
-            Item_Id,
-          ]
-        );
+  //       await connection.execute(
+  //         `UPDATE add_item
+  //  SET
+  //    Item_HSN = ?,
+  //    Item_Category = ?,
+  //    Sale_Price = ?,
+  //    updated_at = NOW()
+  //  WHERE Item_Id = ?`,
+  //         [
+  //           cleanValue(Item_HSN),
+  //            Sale_Category,
+  //           salePrice,
+  //           Item_Id,
+  //         ]
+  //       );
+  await connection.execute(
+  `UPDATE add_item
+   SET
+     Item_HSN = ?,
+     Item_Category = ?,
+     Sale_Price = NULL,
+     updated_at = NOW()
+   WHERE Item_Id = ?`,
+  [
+    cleanValue(Item_HSN),
+    Sale_Category,
+    Item_Id,
+  ]
+);
       }
 
       // -------------------------------------------------------
@@ -2162,19 +2204,19 @@ for (const exchange of validExchanges) {
         Selected_Unit: selectedUnit,
       });
 
-await recordItemLedger({
-  connection,
-  itemId: Item_Id,
-  txnType: "Sale",
-  referenceId: saleItemIdNum,
-  billId: newSaleId,
-  billNumber: invoiceNumber,
-  partyName: resolvedPartyName,
-  quantity,
-   selectedUnit: selectedUnit,
-    rate: salePrice,
-  txnDate: Invoice_Date,
-});
+      await recordItemLedger({
+        connection,
+        itemId: Item_Id,
+        txnType: "Sale",
+        referenceId: saleItemIdNum,
+        billId: newSaleId,
+        billNumber: invoiceNumber,
+        partyName: resolvedPartyName,
+        quantity,
+        selectedUnit: selectedUnit,
+        rate: salePrice,
+        txnDate: Invoice_Date,
+      });
 
 
     }
@@ -2897,13 +2939,13 @@ const exportAllSalesReportToExcel = async (req, res, next) => {
 //       SELECT
 //         s.id,
 //         s.Sale_Id,
-       
+
 //         s.Party_Id,
 
 //         s.Phone_Number,
 //         s.Billing_Name,
 //         s.Billing_Address,
-        
+
 
 //         s.Invoice_Number,
 //         s.Invoice_Number_Prefix,
@@ -2916,12 +2958,12 @@ const exportAllSalesReportToExcel = async (req, res, next) => {
 //         s.Huid_Tax_Type,
 
 //         s.Tax_Type,
-        
+
 
 //         s.Making_Charges_Percentage,
 //         s.Making_Charges_Amount,
 
-       
+
 //         s.Transaction_Discount_Percentage,
 //         s.Transaction_Discount_Amount,
 
@@ -2987,7 +3029,7 @@ const exportAllSalesReportToExcel = async (req, res, next) => {
 //         i.Item_Name,
 //         i.Item_HSN,
 //         i.Item_Category,
-       
+
 //         i.Item_Type,
 
 //         iu.Unit_Shorthand AS Item_Unit,
@@ -3302,6 +3344,8 @@ const getSingleSale = async (req, res, next) => {
         s.Delivery_Date,
 
         s.State_Of_Supply,
+        s.Sale_Category,
+        s.Sale_Per_Unit_Price,
 
         s.Huid_Charges_Amount,
         s.Huid_Tax_Type,
@@ -3426,7 +3470,7 @@ const getSingleSale = async (req, res, next) => {
       `,
       [saleId]
     );
-// si.Item_Unit,i.Item_Purity,
+    // si.Item_Unit,i.Item_Purity,
     // =========================================
     // FORMAT SALE ITEMS
     // =========================================
@@ -3565,18 +3609,22 @@ const getSingleSale = async (req, res, next) => {
 
         addresses: saleHeader.Billing_Address
           ? [
-              {
-                Address_Type: "Billing",
-                Address_Text: saleHeader.Billing_Address,
-                Is_Default: true,
-              },
-            ]
+            {
+              Address_Type: "Billing",
+              Address_Text: saleHeader.Billing_Address,
+              Is_Default: true,
+            },
+          ]
           : [],
 
         GSTIN: saleHeader.GSTIN,
 
         State_Of_Supply: saleHeader.State_Of_Supply,
+
         State: saleHeader.State,
+        // Invoice-level category and rate
+        Sale_Category: saleHeader.Sale_Category,
+        Sale_Per_Unit_Price: saleHeader.Sale_Per_Unit_Price,
 
         Payment_Type_Display,
 
@@ -6283,6 +6331,8 @@ const editSale = async (req, res, next) => {
       Invoice_Date,
       Delivery_Date,
       State_Of_Supply,
+      Sale_Category,
+      Sale_Per_Unit_Price,
 
 
       Tax_Type,
@@ -6345,43 +6395,43 @@ const editSale = async (req, res, next) => {
     const totalAmount = Number(Total_Amount) || 0;
     const roundOffValue = Number(Round_Off) || 0
 
-// =========================================
-// EXCHANGE ROWS
-// =========================================
+    // =========================================
+    // EXCHANGE ROWS
+    // =========================================
 
-const validExchanges = (exchanges || [])
-  .filter((item) => item.Item_Name?.trim())
-  .map((item) => ({
-    Item_Name: item.Item_Name.trim(),
-    Quantity: Number(item.Quantity) || 0,
-    Rate: Number(item.Rate) || 0,
-    Amount: Number(item.Amount) || 0,
-  }));
+    const validExchanges = (exchanges || [])
+      .filter((item) => item.Item_Name?.trim())
+      .map((item) => ({
+        Item_Name: item.Item_Name.trim(),
+        Quantity: Number(item.Quantity) || 0,
+        Rate: Number(item.Rate) || 0,
+        Amount: Number(item.Amount) || 0,
+      }));
 
-for (const exchange of validExchanges) {
-  if (
-    exchange.Quantity <= 0 ||
-    exchange.Rate < 0 ||
-    exchange.Amount < 0
-  ) {
-    await connection.rollback();
+    for (const exchange of validExchanges) {
+      if (
+        exchange.Quantity <= 0 ||
+        exchange.Rate < 0 ||
+        exchange.Amount < 0
+      ) {
+        await connection.rollback();
 
-    return res.status(400).json({
-      success: false,
-      message: `Invalid exchange details for ${exchange.Item_Name}.`,
-    });
-  }
-}
+        return res.status(400).json({
+          success: false,
+          message: `Invalid exchange details for ${exchange.Item_Name}.`,
+        });
+      }
+    }
 
-const totalExchangeAmount = validExchanges.reduce(
-  (sum, item) => sum + item.Amount,
-  0
-);
+    const totalExchangeAmount = validExchanges.reduce(
+      (sum, item) => sum + item.Amount,
+      0
+    );
 
-const netPayable = Math.max(
-  0,
-  totalAmount - totalExchangeAmount
-);
+    const netPayable = Math.max(
+      0,
+      totalAmount - totalExchangeAmount
+    );
 
     let validSplits = [];
 
@@ -6432,7 +6482,7 @@ const netPayable = Math.max(
       0
     );
     //const balanceDue = totalAmount - totalReceived;
-const balanceDue = Math.max(0, netPayable - totalReceived);
+    const balanceDue = Math.max(0, netPayable - totalReceived);
     // 🔹 received cannot exceed total
     // if (totalReceived > totalAmount) {
     //   await connection.rollback();
@@ -6443,14 +6493,14 @@ const balanceDue = Math.max(0, netPayable - totalReceived);
     // }
 
     if (totalReceived > netPayable) {
-  await connection.rollback();
+      await connection.rollback();
 
-  return res.status(400).json({
-    success: false,
-    message:
-      "Received amount should be less than or equal to Net Payable",
-  });
-}
+      return res.status(400).json({
+        success: false,
+        message:
+          "Received amount should be less than or equal to Net Payable",
+      });
+    }
 
     // 🔹 validate splits
     if (totalReceived > 0) {
@@ -7066,6 +7116,8 @@ const balanceDue = Math.max(0, netPayable - totalReceived);
       Invoice_Date = ?,
       Delivery_Date=?,
       State_Of_Supply = ?,
+      Sale_Category = ?,
+      Sale_Per_Unit_Price = ?,
      Tax_Type=?,
     Making_Charges_Percentage=?,
     Making_Charges_Amount=?,
@@ -7101,6 +7153,9 @@ const balanceDue = Math.max(0, netPayable - totalReceived);
         Invoice_Date,
         Delivery_Date || null,
         cleanValue(State_Of_Supply),
+        // ADD THESE
+        Sale_Category,
+        normalizeNumber(Sale_Per_Unit_Price) ?? 0,
         cleanValue(Tax_Type) || "None",
         normalizeNumber(Making_Charges_Percentage),
         normalizeNumber(Making_Charges_Amount) ?? 0,
@@ -7139,21 +7194,21 @@ const balanceDue = Math.max(0, netPayable - totalReceived);
     );
 
 
-// =========================================
-// UPDATE SALE EXCHANGES
-// =========================================
+    // =========================================
+    // UPDATE SALE EXCHANGES
+    // =========================================
 
-// Remove previously saved exchange rows
-await connection.execute(
-  `DELETE FROM add_sale_exchanges
+    // Remove previously saved exchange rows
+    await connection.execute(
+      `DELETE FROM add_sale_exchanges
    WHERE Sale_Id = ?`,
-  [saleId]
-);
+      [saleId]
+    );
 
-// Insert the latest exchange rows
-for (const exchange of validExchanges) {
-  await connection.execute(
-    `INSERT INTO add_sale_exchanges
+    // Insert the latest exchange rows
+    for (const exchange of validExchanges) {
+      await connection.execute(
+        `INSERT INTO add_sale_exchanges
     (
       Sale_Id,
       Item_Name,
@@ -7164,15 +7219,15 @@ for (const exchange of validExchanges) {
       updated_at
     )
     VALUES (?, ?, ?, ?, ?, NOW(), NOW())`,
-    [
-      saleId,
-      exchange.Item_Name,
-      exchange.Quantity,
-      exchange.Rate,
-      exchange.Amount,
-    ]
-  );
-}
+        [
+          saleId,
+          exchange.Item_Name,
+          exchange.Quantity,
+          exchange.Rate,
+          exchange.Amount,
+        ]
+      );
+    }
 
 
     // 🔹 wipe old splits + ledger rows, re-insert fresh ones
@@ -7339,27 +7394,25 @@ for (const exchange of validExchanges) {
         Item_Id =
           "ITM" + nextId.toString().padStart(3, "0");
 
-        await connection.execute(
-          `INSERT INTO add_item
-           (
-             Item_Id,
-             Item_Name,
-             Item_Category,
-             Item_HSN,
-             Sale_Price,
-             created_at,
-             updated_at
-           )
-           VALUES (?, ?, ?, ?, ?, NOW(), NOW())`,
-          [
-            Item_Id,
-            Item_Name.trim(),
-            null,
-            //cleanValue(Item_Category) || "",
-            cleanValue(Item_HSN) || "",
-            salePrice,
-          ]
-        );
+      await connection.execute(
+  `INSERT INTO add_item
+   (
+     Item_Id,
+     Item_Name,
+     Item_Category,
+     Item_HSN,
+     Sale_Price,
+     created_at,
+     updated_at
+   )
+   VALUES (?, ?, ?, ?, NULL, NOW(), NOW())`,
+  [
+    Item_Id,
+    Item_Name.trim(),
+    Sale_Category,
+    cleanValue(Item_HSN) || "",
+  ]
+);
       }
 
       // -------------------------------------------------------
@@ -7377,25 +7430,41 @@ for (const exchange of validExchanges) {
             message: `Existing item has no Item ID: ${Item_Name}.`,
           });
         }
-
         await connection.execute(
-          `UPDATE add_item
-           SET
-             Item_Name = ?,
-             Item_HSN = ?,
-             Item_Category = ?,
-             Sale_Price = ?,
-             updated_at = NOW()
-           WHERE Item_Id = ?`,
-          [
-            Item_Name.trim(),
-            cleanValue(Item_HSN) || "",
-            null,
-            //cleanValue(Item_Category) || "",
-            salePrice,
-            Item_Id,
-          ]
-        );
+  `UPDATE add_item
+   SET
+     Item_Name = ?,
+     Item_HSN = ?,
+     Item_Category = ?,
+     Sale_Price = NULL,
+     updated_at = NOW()
+   WHERE Item_Id = ?`,
+  [
+    Item_Name.trim(),
+    cleanValue(Item_HSN) || "",
+    Sale_Category,
+    Item_Id,
+  ]
+);
+        // await connection.execute(
+        //   `UPDATE add_item
+        //    SET
+        //      Item_Name = ?,
+        //      Item_HSN = ?,
+        //      Item_Category = ?,
+        //      Sale_Price = ?,
+        //      updated_at = NOW()
+        //    WHERE Item_Id = ?`,
+        //   [
+        //     Item_Name.trim(),
+        //     cleanValue(Item_HSN) || "",
+            
+        //      Sale_Category,
+        //     //cleanValue(Item_Category) || "",
+        //     salePrice,
+        //     Item_Id,
+        //   ]
+        // );
       }
 
       // -------------------------------------------------------
@@ -7415,7 +7484,7 @@ for (const exchange of validExchanges) {
     // STEP 2: DELETE OLD SALE ITEMS ONCE
     // =========================================================
 
-    
+
     // =========================================================
     // STEP 2: REVERSE OLD ITEM LEDGER RECORDS
     // =========================================================
@@ -7497,19 +7566,19 @@ for (const exchange of validExchanges) {
         Selected_Unit: line.Selected_Unit || null,
       });
 
-await recordItemLedger({
-  connection,
-  itemId: line.Item_Id,
-  txnType: "Sale",
-  referenceId: saleItemIdNum,
-  billId: saleId,
-  billNumber: invoiceNumber,
-  partyName: partyName,
-  quantity: line.Quantity,
-   selectedUnit: line.Selected_Unit || null,
-   rate: normalizeNumber(line.Sale_Price) ?? null,
-  txnDate: Invoice_Date,
-});
+      await recordItemLedger({
+        connection,
+        itemId: line.Item_Id,
+        txnType: "Sale",
+        referenceId: saleItemIdNum,
+        billId: saleId,
+        billNumber: invoiceNumber,
+        partyName: partyName,
+        quantity: line.Quantity,
+        selectedUnit: line.Selected_Unit || null,
+        rate: normalizeNumber(line.Sale_Price) ?? null,
+        txnDate: Invoice_Date,
+      });
 
     }
 
@@ -9716,13 +9785,13 @@ const deleteSale = async (req, res, next) => {
       [saleId]
     );
 
-await connection.query(
-  `
+    await connection.query(
+      `
   DELETE FROM add_sale_exchanges
   WHERE Sale_Id = ?
   `,
-  [saleId]
-);
+      [saleId]
+    );
     // =========================================================
     // 8. DELETE SALE HEADER
     // =========================================================

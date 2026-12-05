@@ -5,9 +5,11 @@ import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { Controller, useFieldArray, useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { partyApi, useGetAllPartiesCursorQuery } from "../../redux/api/partyAPi";
-import { itemApi, 
-  //useAddCategoryMutation, useGetAllCategoriesQuery, 
-  useGetItemsForDropdownQuery, useLazyGetItemByNameQuery } from "../../redux/api/itemApi";
+import {
+  itemApi,
+  useAddCategoryMutation, useGetAllCategoriesQuery,
+  useGetItemsForDropdownQuery, useLazyGetItemByNameQuery
+} from "../../redux/api/itemApi";
 
 
 
@@ -214,7 +216,7 @@ export default function SaleEdit() {
   //console.log("Edit page query:", bankId);
   const { id: Sale_Id } = useParams();
   const { data: banks = [] } = useGetAllBankAccountsQuery();
-  //const { data: categories } = useGetAllCategoriesQuery()
+  const { data: categories } = useGetAllCategoriesQuery()
   //const partyId = location.state?.partyId;
   const dispatch = useDispatch();
   const TAX_RATES = {
@@ -274,6 +276,7 @@ export default function SaleEdit() {
     "Uttarakhand",
     "West Bengal"
   ];
+  const dropdownRef = useRef(null);
   const categoryRefs = useRef([]); // store refs for category dropdowns
   const itemRefs = useRef([]);
   const unitRefs = useRef([]);
@@ -292,7 +295,7 @@ export default function SaleEdit() {
   const partyScrollRef = useRef(null);
 
   const [partySearch, setPartySearch] = useState("");
-  //const [newCategory, setNewCategory] = useState("");
+  const [newCategory, setNewCategory] = useState("");
 
   const [showPartyModal, setShowPartyModal] = useState(false);
   //const [showSplitBox, setShowSplitBox] = useState(false);
@@ -487,10 +490,10 @@ export default function SaleEdit() {
   //   rowIndex: null
   // });
 
-  //const [addCategory] = useAddCategoryMutation();
+  const [addCategory] = useAddCategoryMutation();
   const [showAddUnitModal, setShowAddUnitModal] = useState(false);
   const [activeUnitRow, setActiveUnitRow] = useState(null);
-  //const [showModal, setShowModal] = useState(false);
+  const [showModal, setShowModal] = useState(false);
   const [isRoundOff, setIsRoundOff] = useState(false);
   //const [showScanCodeModal, setShowScanCodeModal] = useState(false);
   //const { data: itemUnits = [] } = useGetAllItemUnitsQuery();
@@ -671,20 +674,71 @@ export default function SaleEdit() {
     });
   };
 
+  // useEffect(() => {
+  //   const handleClickOutside = (event) => {
+  //     // ================================
+  //     // PARTY DROPDOWN
+  //     // ================================
+  //     const partyContainer = event.target.closest(".party-class");
+
+  //     if (!partyContainer) {
+  //       setOpen(false);
+  //     }
+
+  //     // ================================
+  //     // ROW DROPDOWNS
+  //     // ================================
+  //     setRows((prev) =>
+  //       prev.map((row, idx) => {
+  //         const catRef = categoryRefs.current[idx];
+  //         const itemRef = itemRefs.current[idx];
+  //         const unitRef = unitRefs.current[idx];
+
+  //         const clickedInsideCategory =
+  //           catRef && catRef.contains(event.target);
+
+  //         const clickedInsideItem =
+  //           itemRef && itemRef.contains(event.target);
+
+  //         const clickedInsideUnit =
+  //           unitRef && unitRef.contains(event.target);
+
+  //         // clicked outside all row dropdowns → close
+  //         if (
+  //           !clickedInsideCategory &&
+  //           !clickedInsideItem &&
+  //           !clickedInsideUnit
+  //         ) {
+  //           return {
+  //             ...row,
+  //             CategoryOpen: false,
+  //             itemOpen: false,
+  //             unitOpen: false,
+  //           };
+  //         }
+
+  //         return row;
+  //       })
+  //     );
+  //   };
+
+  //   document.addEventListener("mousedown", handleClickOutside);
+
+  //   return () => {
+  //     document.removeEventListener("mousedown", handleClickOutside);
+  //   };
+  // }, []);
   useEffect(() => {
     const handleClickOutside = (event) => {
-      // ================================
-      // PARTY DROPDOWN
-      // ================================
-      const partyContainer = event.target.closest(".party-class");
-
-      if (!partyContainer) {
-        setOpen(false);
+      // Close the Category dropdown if clicked outside its wrapper
+      if (
+        dropdownRef.current &&
+        !dropdownRef.current.contains(event.target)
+      ) {
+        setCategoryOpen(false);
       }
 
-      // ================================
-      // ROW DROPDOWNS
-      // ================================
+      // Close row-wise dropdowns
       setRows((prev) =>
         prev.map((row, idx) => {
           const catRef = categoryRefs.current[idx];
@@ -692,15 +746,14 @@ export default function SaleEdit() {
           const unitRef = unitRefs.current[idx];
 
           const clickedInsideCategory =
-            catRef && catRef.contains(event.target);
+            catRef?.contains(event.target);
 
           const clickedInsideItem =
-            itemRef && itemRef.contains(event.target);
+            itemRef?.contains(event.target);
 
           const clickedInsideUnit =
-            unitRef && unitRef.contains(event.target);
+            unitRef?.contains(event.target);
 
-          // clicked outside all row dropdowns → close
           if (
             !clickedInsideCategory &&
             !clickedInsideItem &&
@@ -725,55 +778,10 @@ export default function SaleEdit() {
       document.removeEventListener("mousedown", handleClickOutside);
     };
   }, []);
+  ;
 
 
 
-  // const {
-  //   fields: splitFields,
-  //   append: appendSplit,
-  //   remove: removeSplit,
-  // } = useFieldArray({
-  //   control,
-  //   name: "splits",
-  // });
-
-  // const handleAddCategory = async () => {
-
-  //   if (newCategory.trim() === "") {
-  //     return
-  //   }
-  //   else if (newCategory.trim() !== "") {
-  //     try {
-  //       // ✅ Call backend
-  //       const res = await addCategory({
-  //         body: { Item_Category: newCategory.trim() },
-  //       });
-
-  //       // Some RTK Query wrappers put the response under `.data`
-  //       const data = res?.data || res;
-
-  //       if (data?.success) {
-  //         const addedCat = newCategory.trim();
-
-  //         // ✅ Auto-select the new category (single value)
-  //         //setSelected(addedCat);
-  //         setValue("Item_Category", addedCat); // directly set single category
-
-  //         // ✅ Refresh cache
-  //         dispatch(itemApi.util.invalidateTags(["Category"]));
-
-  //         // ✅ Reset modal & input
-  //         setShowModal(false);
-  //         // setNewCategory("");
-  //         // setOpen(true);
-  //       } else {
-  //         console.warn("⚠️ Category not added. Response:", data);
-  //       }
-  //     } catch (err) {
-  //       console.error("❌ Error adding category:", err);
-  //     }
-  //   }
-  // };
 
 
 
@@ -1434,7 +1442,7 @@ export default function SaleEdit() {
     // =========================================
 
     setPartySearch(invoice.Party_Name || "");
-
+    setCategorySearch(invoice.Sale_Category || "");
     originalPartyNameRef.current =
       invoice.Party_Name?.trim() || "";
 
@@ -1448,88 +1456,6 @@ export default function SaleEdit() {
       !!invoice.Billing_Address?.trim()
     );
 
-    // =========================================
-    // ITEM ROWS
-    // =========================================
-
-    // const prefilledRows =
-    //   sale.items?.length > 0
-    //     ? sale.items.map((item, index) => {
-    //       committedItemRef.current[index] = item.Item_Id || "";
-
-    //       const salePrice = Number(item.Sale_Price) || 0;
-
-    //       const conversionRate =
-    //         Number(item.Conversion_Rate) || 0;
-
-    //       const availableUnits = Array.isArray(item.Available_Units)
-    //         ? item.Available_Units
-    //         : [];
-
-    //       const primaryUnit =
-    //         item.Primary_Unit ||
-    //         availableUnits[0]?.Unit_Shorthand ||
-    //         "";
-
-    //       const secondaryUnit =
-    //         item.Secondary_Unit ||
-    //         availableUnits.find(
-    //           (u) => u.Unit_Shorthand !== primaryUnit
-    //         )?.Unit_Shorthand ||
-    //         "";
-
-    //       const selectedUnit =
-    //         item.Selected_Unit || primaryUnit;
-
-    //       let baseSalePrice = salePrice;
-
-    //       if (
-    //         selectedUnit === secondaryUnit &&
-    //         conversionRate > 0
-    //       ) {
-    //         baseSalePrice = salePrice * conversionRate;
-    //       }
-
-    //       baseSalePriceRef.current[index] = baseSalePrice;
-    //       baseSaleUnitRef.current[index] = primaryUnit;
-
-    //       return {
-    //         ...item,
-
-    //         Item_Unit: selectedUnit,
-
-    //         itemSearch: item.Item_Name || "",
-    //         itemOpen: false,
-    //         CategoryOpen: false,
-    //         unitOpen: false,
-    //         unitSearch: "",
-
-    //         isHSNLocked: false,
-    //         isUnitLocked: false,
-    //         isExistingItem: true,
-
-    //         Primary_Unit: primaryUnit,
-    //         Secondary_Unit: secondaryUnit,
-    //         Conversion_Rate: conversionRate,
-
-    //         Available_Units: availableUnits,
-    //       };
-    //     })
-    //     : [emptyRow()];
-
-    // const formItems = prefilledRows.map((item) => ({
-    //   Item_Id: item.Item_Id || "",
-    //   Item_Name: item.Item_Name || "",
-    //   Item_Category: item.Item_Category || "",
-    //   Item_HSN: item.Item_HSN || "",
-    //   Item_Purity: item.Item_Purity || "",
-    //   Quantity: item.Quantity ?? "",
-    //   Item_Unit: item.Item_Unit || "",
-    //   Sale_Price: item.Sale_Price ?? "",
-    //   Amount: item.Amount ?? "",
-    // }));
-
-    // setRows(prefilledRows);
 
 
     // =========================================
@@ -1646,6 +1572,9 @@ export default function SaleEdit() {
       Delivery_Date: toLocalDateString(invoice.Delivery_Date),
 
       State_Of_Supply: invoice.State_Of_Supply || "",
+      // NEW: Sale category and per-unit price
+      Sale_Category: invoice.Sale_Category || "",
+      Sale_Per_Unit_Price: invoice.Sale_Per_Unit_Price ?? "",
 
       // =========================================
       // OVERALL TAX
@@ -1982,12 +1911,13 @@ export default function SaleEdit() {
 
     const payload = {
       ...data,
-
+      Sale_Category: data.Sale_Category || "",
+      Sale_Per_Unit_Price: Number(data.Sale_Per_Unit_Price) || 0,
       items: itemsWithDefaults,
       exchanges: validExchanges,
 
       // Invoice-level fields
-      Delivery_Date: data.Delivery_Date || null,
+
       Tax_Type: data.Tax_Type || "None",
 
       Huid_Charges_Amount:
@@ -2472,6 +2402,104 @@ export default function SaleEdit() {
       toast.error(firstError.message);
     }
   };
+
+  const [categorySearch, setCategorySearch] = useState("")
+  const [categoryOpen, setCategoryOpen] = useState(false)
+  const [selected, setSelected] = useState([]);
+
+
+  const getCategorySalePerUnitPrice = (ratePerGram, unit) => {
+    if (
+      ratePerGram === null ||
+      ratePerGram === undefined ||
+      String(ratePerGram).trim() === ""
+    ) {
+      return "";
+    }
+
+    const rate = Number(ratePerGram);
+
+    if (!Number.isFinite(rate)) return "";
+
+    const normalizedUnit = String(unit || "")
+      .trim()
+      .toLowerCase();
+
+    const gramUnits = ["g", "gm", "gms", "gram", "grams"];
+    const kgUnits = ["kg", "kgs", "kilogram", "kilograms"];
+
+    if (gramUnits.includes(normalizedUnit)) {
+      return rate.toFixed(2);
+    }
+
+    if (kgUnits.includes(normalizedUnit)) {
+      return (rate * 1000).toFixed(2);
+    }
+
+    return "";
+  };
+  const handleSelect = (cat) => {
+    setSelected(cat.Item_Category);
+
+    // Set category
+    setValue("Sale_Category", cat.Item_Category, {
+      shouldValidate: true,
+      shouldDirty: true,
+    });
+
+    // Auto-fill HUID charges
+    setValue("Huid_Charges_Amount", cat.HUID_Charges ?? "", {
+      shouldValidate: true,
+      shouldDirty: true,
+    });
+
+    // Auto-fill Rate Per Gram
+    setValue("Sale_Per_Unit_Price", cat.Rate_Per_Gram ?? "", {
+      shouldValidate: true,
+      shouldDirty: true,
+    });
+
+    setCategorySearch(cat.Item_Category);
+    setCategoryOpen(false);
+  };
+
+  const handleAddCategory = async () => {
+
+    if (newCategory.trim() === "") {
+      return
+    }
+    else if (newCategory.trim() !== "") {
+      try {
+        // ✅ Call backend
+        const res = await addCategory({
+          body: { Item_Category: newCategory.trim() },
+        });
+
+        // Some RTK Query wrappers put the response under `.data`
+        const data = res?.data || res;
+
+        if (data?.success) {
+          const addedCat = newCategory.trim();
+
+          // ✅ Auto-select the new category (single value)
+          //setSelected(addedCat);
+          setValue("Item_Category", addedCat); // directly set single category
+
+          // ✅ Refresh cache
+          dispatch(itemApi.util.invalidateTags(["Category"]));
+
+          // ✅ Reset modal & input
+          setShowModal(false);
+          // setNewCategory("");
+          // setOpen(true);
+        } else {
+          console.warn("⚠️ Category not added. Response:", data);
+        }
+      } catch (err) {
+        console.error("❌ Error adding category:", err);
+      }
+    }
+  };
   return (
     <>
 
@@ -2627,8 +2655,7 @@ export default function SaleEdit() {
           </div>
         </div>
         <div
-          //style={{ padding: "0", backgroundColor: "#f1f1f19d" }} 
-          //className="tab-inn"
+
           style={{
             flex: 1,
             minHeight: 0,
@@ -3938,10 +3965,10 @@ export default function SaleEdit() {
                   <div className="flex items-center w-full gap-3">
                     <span
                       className="whitespace-nowrap active"
-                      // style={{
-                      //   //width: "50%",
-                      //   flexShrink: 0,
-                      // }}
+                    // style={{
+                    //   //width: "50%",
+                    //   flexShrink: 0,
+                    // }}
                     >
                       Delivery Date
                     </span>
@@ -4003,8 +4030,314 @@ export default function SaleEdit() {
               </div>
 
 
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-5 p-2">
+
+                {/* Category Dropdown */}
 
 
+                <div className="relative" ref={dropdownRef}>
+                  <span className="block mb-1">
+                    Category <span className="text-red-500">*</span>
+                  </span>
+
+                  <input
+                    type="text"
+                    value={categorySearch}
+                    onClick={() => setCategoryOpen((prev) => !prev)}
+                    onChange={(e) => {
+                      setCategorySearch(e.target.value);
+                      setCategoryOpen(true);
+                    }}
+                    placeholder="Search category"
+                    className="w-full h-[38px] outline-none border-b-2 border-gray-300 text-gray-900"
+                  />
+
+                  {categoryOpen && (
+                    <div
+                      style={{ width: "40rem" }}
+                      className="absolute z-30 w-full bg-white border border-gray-300 rounded-md shadow-lg"
+                    >
+                      {/* Add Category */}
+                      <div
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setShowModal(true);
+                          setCategoryOpen(false);
+                        }}
+                        className="flex items-center gap-1.5 px-3 py-2 cursor-pointer"
+                        style={{
+                          borderBottom: "1px solid #e5e7eb",
+                          color: "#4CA1AF",
+                          fontWeight: 600,
+                          fontSize: 13,
+                          backgroundColor: "#fff",
+                        }}
+                      >
+                        <span style={{ fontSize: 17, lineHeight: 1 }}>⊕</span>
+                        Add Category
+                      </div>
+
+                      {/* Column Header */}
+                      <div
+                        className="grid text-xs font-semibold bg-gray-100 border-b"
+                        style={{
+                          gridTemplateColumns: "10% 40% 20% 30%",
+                        }}
+                      >
+                        <div className="px-3 py-2">SL.NO</div>
+                        <div className="px-3 py-2">CATEGORY</div>
+                        <div className="px-3 py-2">HUID CHARGES</div>
+                        <div className="px-3 py-2">RATE PER GRAM</div>
+                      </div>
+
+                      {/* Category Rows */}
+                      <div
+                        style={{
+                          height: Math.min(
+                            Math.max(
+                              (categories || []).filter((cat) =>
+                                String(cat?.Item_Category || "")
+                                  .toLowerCase()
+                                  .includes(categorySearch.toLowerCase())
+                              ).length,
+                              1
+                            ) * 44,
+                            240
+                          ),
+                          overflowY: "auto",
+                          position: "relative",
+                        }}
+                      >
+                        {(categories || []).filter((cat) =>
+                          String(cat?.Item_Category || "")
+                            .toLowerCase()
+                            .includes(categorySearch.toLowerCase())
+                        ).length === 0 ? (
+                          <div className="px-3 py-2 text-gray-400 text-center">
+                            No Category found
+                          </div>
+                        ) : (
+                          (categories || [])
+                            .filter((cat) =>
+                              String(cat?.Item_Category || "")
+                                .toLowerCase()
+                                .includes(categorySearch.toLowerCase())
+                            )
+                            .map((cat, index) => (
+                              <div
+                                key={cat.id || index}
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  handleSelect(cat);
+                                }}
+                                className="grid hover:bg-gray-100 cursor-pointer text-sm"
+                                style={{
+                                  gridTemplateColumns: "10% 40% 20% 30%",
+                                  height: "44px",
+                                  alignItems: "center",
+                                }}
+                              >
+                                <div className="px-3">{index + 1}</div>
+
+                                <div className="px-3 truncate">
+                                  {cat.Item_Category}
+                                </div>
+
+                                <div className="px-3 text-gray-600">
+                                  {cat.HUID_Charges ?? 0}
+                                </div>
+
+                                <div className="px-3 text-gray-600">
+                                  {cat.Rate_Per_Gram ?? 0}
+                                </div>
+                              </div>
+                            ))
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <input
+                    type="hidden"
+                    {...register("Sale_Category")}
+                  />
+                </div>
+
+
+
+                {/* HUID Charges */}
+                <div>
+                  <span className="block mb-1">HUID Charges</span>
+
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Enter HUID charges"
+                    className="w-full h-[38px] outline-none border-b-2 border-gray-300 text-gray-900"
+                    {...register("Huid_Charges_Amount")}
+                    onChange={(e) => {
+                      let charges = e.target.value.replace(/[^0-9.]/g, "");
+
+                      const parts = charges.split(".");
+
+                      if (parts.length > 2) {
+                        charges = parts[0] + "." + parts.slice(1).join("");
+                      }
+
+                      if (charges.includes(".")) {
+                        const [intPart, decPart] = charges.split(".");
+                        charges = intPart + "." + decPart.slice(0, 2);
+                      }
+
+                      e.target.value = charges;
+
+                      setValue("Huid_Charges_Amount", charges, {
+                        shouldDirty: true,
+                        shouldValidate: true,
+                      });
+                    }}
+                  />
+                </div>
+
+                {/* Rate Per Gram */}
+                <div>
+                  <span className="block mb-1">Rate Per Gram</span>
+
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Enter rate per gram"
+                    className="w-full h-[38px] outline-none border-b-2 border-gray-300 text-gray-900"
+                    {...register("Sale_Per_Unit_Price", {
+                      onChange: (e) => {
+                        let rate = e.target.value.replace(/[^0-9.]/g, "");
+
+                        const parts = rate.split(".");
+
+                        if (parts.length > 2) {
+                          rate = parts[0] + "." + parts.slice(1).join("");
+                        }
+
+                        if (rate.includes(".")) {
+                          const [intPart, decPart] = rate.split(".");
+                          rate = intPart + "." + decPart.slice(0, 2);
+                        }
+
+                        e.target.value = rate;
+
+                        const currentItems = getValues("items") || [];
+
+                        currentItems.forEach((item, i) => {
+                          const unit = item.Item_Unit;
+
+                          if (!unit) return;
+
+                          const calculatedPrice = getCategorySalePerUnitPrice(rate, unit);
+
+                          setValue(`items.${i}.Sale_Price`, calculatedPrice, {
+                            shouldValidate: true,
+                            shouldDirty: true,
+                          });
+
+                          baseSalePriceRef.current[i] =
+                            Number(calculatedPrice) || 0;
+
+                          baseSaleUnitRef.current[i] = unit;
+
+                          const { Amount } = calculateRowAmount(
+                            {
+                              ...item,
+                              Sale_Price: calculatedPrice,
+                            },
+                            i,
+                            currentItems
+                          );
+
+                          setValue(`items.${i}.Amount`, Amount, {
+                            shouldValidate: true,
+                            shouldDirty: true,
+                          });
+                        });
+
+                        syncTotalsAfterItemChange();
+                      },
+                    })}
+                  />
+                </div>
+              </div>
+              {/* ADD CATEGORY MODAL */}
+              {showModal && (
+                <div
+                  style={{
+                    position: "fixed",
+                    inset: 0,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    backgroundColor: "rgba(0,0,0,0.4)",
+                    backdropFilter: "blur(4px)",
+                    zIndex: 100,
+                  }}
+                  onClick={() => setShowModal(false)}
+                >
+                  <div
+                    className="bg-white p-6 rounded-lg shadow-lg w-96 relative"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+
+                    {/* Close Button */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowModal(false);
+                        setNewCategory("");
+                      }}
+                      style={{ backgroundColor: "transparent" }}
+                      className="absolute top-2 right-2 text-gray-500 hover:text-gray-700"
+                    >
+                      ✕
+                    </button>
+
+                    <h4 className="text-lg font-semibold mb-4">
+                      Add New Category
+                    </h4>
+
+                    <input
+                      type="text"
+                      value={newCategory}
+                      onChange={(e) => setNewCategory(e.target.value)}
+                      className="w-full border border-gray-300 rounded-md p-2 mb-4 focus:outline-none focus:ring-2 focus:ring-[#4CA1AF]"
+                      placeholder="Enter category name"
+                      style={{ marginBottom: 0 }}
+                    />
+
+                    <div className="flex justify-end gap-3 mt-4">
+
+                      <button
+                        type="button"
+                        style={{ backgroundColor: "lightgray" }}
+                        onClick={() => {
+                          setShowModal(false);
+                          setNewCategory("");
+                        }}
+                        className="px-4 py-2 rounded-md bg-gray-200 hover:bg-gray-300 text-gray-700"
+                      >
+                        Cancel
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleAddCategory}
+                        style={{ backgroundColor: "#4CA1AF" }}
+                        className="px-4 py-2 rounded-md bg-[#4CA1AF] text-white hover:bg-[#5c52d4]"
+                      >
+                        Add
+                      </button>
+
+                    </div>
+                  </div>
+                </div>
+              )}
 
 
               <div className="table-responsive table-desi">
@@ -4263,10 +4596,10 @@ export default function SaleEdit() {
                                         shouldDirty: true,
                                       });
 
-                                      setValue(`items.${i}.Sale_Price`, "", {
-                                        shouldValidate: true,
-                                        shouldDirty: true,
-                                      });
+                                      // setValue(`items.${i}.Sale_Price`, "", {
+                                      //   shouldValidate: true,
+                                      //   shouldDirty: true,
+                                      // });
                                       // setValue(`items.${i}.Discount_On_Purchase_Price`, "", {
                                       //   shouldValidate: true,
                                       //   shouldDirty: true,
@@ -4435,9 +4768,9 @@ export default function SaleEdit() {
                                     //   isSameCommittedItem
                                     //     ? (currentRow.Sale_Price ?? "")
                                     //     : calculatedMasterSalePrice;
-                                    const resolvedSalePrice =
-
-                                      currentRow.Sale_Price ?? ""
+                                    const resolvedSalePrice = isSameCommittedItem
+                                      ? currentRow.Sale_Price ?? ""
+                                      : "";
 
                                     // ===================================================
                                     // SALE PRICE DISCOUNT
@@ -4592,7 +4925,7 @@ export default function SaleEdit() {
                                       }
                                     );
 
-                                   
+
                                     // setValue(
                                     //   `items.${i}.Item_Category`,
                                     //   isSameCommittedItem
@@ -4936,15 +5269,15 @@ export default function SaleEdit() {
                                     });
 
 
-                                    setValue(`items.${i}.Sale_Price`, "", {
-                                      shouldValidate: true,
-                                      shouldDirty: true,
-                                    });
+                                    // setValue(`items.${i}.Sale_Price`, "", {
+                                    //   shouldValidate: true,
+                                    //   shouldDirty: true,
+                                    // });
 
-                                    setValue(`items.${i}.MRP`, "", {
-                                      shouldValidate: true,
-                                      shouldDirty: true,
-                                    });
+                                    // setValue(`items.${i}.MRP`, "", {
+                                    //   shouldValidate: true,
+                                    //   shouldDirty: true,
+                                    // });
 
                                     // setValue(`items.${i}.Item_Unit`, "", {
                                     //   shouldValidate: true,
@@ -4956,27 +5289,27 @@ export default function SaleEdit() {
                                     //   shouldDirty: true,
                                     // });
 
-                                    setValue(`items.${i}.Amount`, "", {
-                                      shouldValidate: true,
-                                      shouldDirty: true,
-                                    });
+                                    // setValue(`items.${i}.Amount`, "", {
+                                    //   shouldValidate: true,
+                                    //   shouldDirty: true,
+                                    // });
 
-                                    setValue(`items.${i}.Tax_Type`, "None", {
-                                      shouldValidate: true,
-                                      shouldDirty: true,
-                                    });
+                                    // setValue(`items.${i}.Tax_Type`, "None", {
+                                    //   shouldValidate: true,
+                                    //   shouldDirty: true,
+                                    // });
                                     // Clear Sale Discount for non-existing item
-                                    setValue(`items.${i}.Discount_On_Sale_Price`, "", {
-                                      shouldValidate: true,
-                                      shouldDirty: true,
-                                    });
-                                    setValue(`items.${i}.Discount_Type_On_Sale_Price`, "Percentage",
-                                      {
-                                        shouldValidate: true,
-                                        shouldDirty: true,
-                                      });
-                                    baseSalePriceRef.current[i] = 0;
-                                    baseSaleUnitRef.current[i] = "";
+                                    // setValue(`items.${i}.Discount_On_Sale_Price`, "", {
+                                    //   shouldValidate: true,
+                                    //   shouldDirty: true,
+                                    // });
+                                    // setValue(`items.${i}.Discount_Type_On_Sale_Price`, "Percentage",
+                                    //   {
+                                    //     shouldValidate: true,
+                                    //     shouldDirty: true,
+                                    //   });
+                                    // baseSalePriceRef.current[i] = 0;
+                                    // baseSaleUnitRef.current[i] = "";
 
                                     handleRowChange(i, "isExistingItem", false);
                                     handleRowChange(i, "Primary_Unit", null);
@@ -5059,7 +5392,7 @@ export default function SaleEdit() {
                                   // const calculatedSalePrice =calculateSalePriceFromMRP && mrp > 0
                                   //     ? (mrp - (mrp * mrpDiscount) / 100).toFixed(2)
                                   //     : (it.Sale_Price || 0);
-                                  const calculatedSalePrice = it.Sale_Price || "";
+                                  const calculatedSalePrice = "";
                                   committedItemRef.current[i] = it.Item_Id;
                                   setRows((prev) => {
                                     const updated = [...prev];
@@ -5067,6 +5400,7 @@ export default function SaleEdit() {
                                       ...updated[i],
                                       //Item_Category: it.Item_Category || "",
                                       Item_HSN: it.Item_HSN || "",
+                                      Item_Purity: it.Item_Purity || "",
                                       //categorySearch: it.Item_Category || "",
                                       isExistingItem: true,
                                       isHSNLocked: false,
@@ -5094,6 +5428,15 @@ export default function SaleEdit() {
                                   //setValue(`items.${i}.Item_Category`, it.Item_Category, { shouldValidate: true, shouldDirty: true });
                                   setValue(`items.${i}.Item_Name`, it.Item_Name, { shouldValidate: true, shouldDirty: true });
                                   setValue(`items.${i}.Item_HSN`, it.Item_HSN, { shouldValidate: true, shouldDirty: true });
+
+                                  setValue(
+                                    `items.${i}.Item_Purity`,
+                                    it.Item_Purity || "",
+                                    {
+                                      shouldValidate: true,
+                                      shouldDirty: true,
+                                    }
+                                  );
                                   //setValue(`items.${i}.MRP`, it.MRP || "", { shouldValidate: true, shouldDirty: true });
                                   //setValue(`items.${i}.Discount_On_MRP_For_Sale_Percentage`, it.Discount_On_MRP_For_Sale || "", { shouldValidate: true, shouldDirty: true });
 
@@ -5198,7 +5541,7 @@ export default function SaleEdit() {
                                       //Discount_Type_On_Sale_Price:itemsValues[i]?.Discount_Type_On_Sale_Price || "Percentage",
                                       // Discount_On_Sale_Price: itemsValues[i]?.Discount_On_Sale_Price || 0,
                                       // Discount_Type_On_Sale_Price: itemsValues[i]?.Discount_Type_On_Sale_Price,
-                                      Tax_Type: itemsValues[i]?.Tax_Type,
+                                      //Tax_Type: itemsValues[i]?.Tax_Type,
                                     },
                                     i,
                                     itemsValues
@@ -5991,7 +6334,7 @@ export default function SaleEdit() {
                                         }}
                                       />
 
-                                      {/* Add Unit - always visible */}
+                                      {/* Add Unit */}
                                       <div
                                         onClick={() => {
                                           setActiveUnitRow(i);
@@ -6035,16 +6378,8 @@ export default function SaleEdit() {
                                               onClick={() => {
                                                 const newUnit = unit.Unit_Shorthand;
 
+                                                // Update selected unit
                                                 field.onChange(newUnit);
-
-                                                handleRowChange(
-                                                  i,
-                                                  "Item_Unit",
-                                                  newUnit
-                                                );
-
-                                                handleRowChange(i, "unitOpen", false);
-                                                handleRowChange(i, "unitSearch", "");
 
                                                 setValue(
                                                   `items.${i}.Item_Unit`,
@@ -6054,6 +6389,69 @@ export default function SaleEdit() {
                                                     shouldDirty: true,
                                                   }
                                                 );
+
+                                                handleRowChange(
+                                                  i,
+                                                  "Item_Unit",
+                                                  newUnit
+                                                );
+
+                                                // Get invoice-level Rate Per Gram
+                                                const categoryRatePerGram = getValues(
+                                                  "Sale_Per_Unit_Price"
+                                                );
+
+                                                // Calculate Sale_Price according to selected unit
+                                                const calculatedSalePerUnitPrice =
+                                                  getCategorySalePerUnitPrice(
+                                                    categoryRatePerGram,
+                                                    newUnit
+                                                  );
+
+                                                // Update item Sale_Price
+                                                setValue(
+                                                  `items.${i}.Sale_Price`,
+                                                  calculatedSalePerUnitPrice,
+                                                  {
+                                                    shouldValidate: true,
+                                                    shouldDirty: true,
+                                                  }
+                                                );
+
+                                                // Update base price references
+                                                baseSalePriceRef.current[i] =
+                                                  Number(calculatedSalePerUnitPrice) || 0;
+
+                                                baseSaleUnitRef.current[i] = newUnit;
+
+                                                // Close dropdown
+                                                handleRowChange(i, "unitOpen", false);
+                                                handleRowChange(i, "unitSearch", "");
+
+                                                // Recalculate row amount
+                                                const currentItems = getValues("items") || [];
+
+                                                const { Amount } = calculateRowAmount(
+                                                  {
+                                                    ...currentItems[i],
+                                                    Item_Unit: newUnit,
+                                                    Sale_Price: calculatedSalePerUnitPrice,
+                                                  },
+                                                  i,
+                                                  currentItems
+                                                );
+
+                                                setValue(
+                                                  `items.${i}.Amount`,
+                                                  Amount,
+                                                  {
+                                                    shouldValidate: true,
+                                                    shouldDirty: true,
+                                                  }
+                                                );
+
+                                                // Recalculate invoice totals
+                                                syncTotalsAfterItemChange();
                                               }}
                                               style={{
                                                 padding: "6px 10px",
@@ -6088,6 +6486,7 @@ export default function SaleEdit() {
                         </td>
 
 
+                        {/* Price/Unit */}
                         <td style={{ padding: "0px", width: "8%" }}>
                           <div className="d-flex align-items-center">
                             <input
@@ -7725,14 +8124,16 @@ export default function SaleEdit() {
 
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                const currentRate = getValues("Sale_Per_Unit_Price") || "";
+
                                 appendExchange({
                                   Item_Name: "",
                                   Quantity: "",
-                                  Rate: "",
+                                  Rate: currentRate,
                                   Amount: "0",
-                                })
-                              }
+                                });
+                              }}
                               className="text-[#4CA1AF] text-sm font-medium hover:underline self-start mt-2"
                               style={{
                                 background: "transparent",
@@ -7943,42 +8344,42 @@ export default function SaleEdit() {
                         <div>
                           <div className="grid grid-cols-2 gap-10">
                             <div>
-                        <TermsAndConditionsSelector
-                          termsList={termsTemplates}
-                          applicable="Sale_Invoice"
-                          value={watch("Terms_Conditions_Id")}
-                          description={watch("Terms_Conditions_Description")}
-                          onChange={({ Terms_Conditions_Id, Terms_Conditions_Description }) => {
-                            setValue("Terms_Conditions_Id", Terms_Conditions_Id, {
-                              shouldDirty: true,
-                              shouldValidate: true,
-                            });
+                              <TermsAndConditionsSelector
+                                termsList={termsTemplates}
+                                applicable="Sale_Invoice"
+                                value={watch("Terms_Conditions_Id")}
+                                description={watch("Terms_Conditions_Description")}
+                                onChange={({ Terms_Conditions_Id, Terms_Conditions_Description }) => {
+                                  setValue("Terms_Conditions_Id", Terms_Conditions_Id, {
+                                    shouldDirty: true,
+                                    shouldValidate: true,
+                                  });
 
-                            setValue(
-                              "Terms_Conditions_Description",
-                              Terms_Conditions_Description,
-                              {
-                                shouldDirty: true,
-                                shouldValidate: true,
-                              }
-                            );
-                          }}
-                          onRefresh={() => dispatch(termsConditionsApi.util.invalidateTags(["Terms"]))}
-                        />
-                        </div>
-                        
-                        <div className="flex flex-col gap-10">
-                          <div style={{ width: "100%" }}
-                            className="flex items-center gap-4"
-                          //className="flex items-center  gap-3 relative "
+                                  setValue(
+                                    "Terms_Conditions_Description",
+                                    Terms_Conditions_Description,
+                                    {
+                                      shouldDirty: true,
+                                      shouldValidate: true,
+                                    }
+                                  );
+                                }}
+                                onRefresh={() => dispatch(termsConditionsApi.util.invalidateTags(["Terms"]))}
+                              />
+                            </div>
 
-                          >
+                            <div className="flex flex-col gap-10">
+                              <div style={{ width: "100%" }}
+                                className="flex items-center gap-4"
+                              //className="flex items-center  gap-3 relative "
 
-                            <div
-                              className="flex items-center gap-2 relative"
-                            >
+                              >
 
-                              {/* <input
+                                <div
+                                  className="flex items-center gap-2 relative"
+                                >
+
+                                  {/* <input
                               type="checkbox"
 
 
@@ -8023,74 +8424,74 @@ export default function SaleEdit() {
                                 // }
                               }}
                             /> */}
-                              <span
-                                htmlFor="totalReceivedCheck"
-                                className="font-medium whitespace-nowrap"
-                              >
-                                Total Received
-                              </span>
+                                  <span
+                                    htmlFor="totalReceivedCheck"
+                                    className="font-medium whitespace-nowrap"
+                                  >
+                                    Total Received
+                                  </span>
 
+                                </div>
+
+
+                                <input
+                                  type="text"
+                                  {...register("Total_Received")}
+                                  style={{ marginBottom: "0px", height: "1rem", width: "100%" }}
+                                  readOnly
+                                  //readOnly={splitsWatch.length > 1}
+                                  // onChange={(e) => {
+                                  //   //if (splitsWatch.length > 1) return;
+                                  //   let val = e.target.value.replace(/[^0-9.]/g, "");
+
+                                  //   // Allow only one dot
+                                  //   const parts = val.split(".");
+                                  //   if (parts.length > 2) val = parts[0] + "." + parts.slice(1).join("");
+
+                                  //   // Limit to 2 decimals
+                                  //   if (val.includes(".")) {
+                                  //     const [int, dec] = val.split(".");
+                                  //     val = int + "." + dec.slice(0, 2);
+                                  //   }
+
+                                  //   e.target.value = val;
+                                  //   setValue("Total_Received", val);
+
+                                  //   const totalReceived = parseFloat(val || 0);
+                                  //   const totalAmount = parseFloat(watch("Total_Amount") || 0);
+                                  //   setValue("Balance_Due", (totalAmount - totalReceived).toFixed(2));
+                                  //   // if (splitsWatch.length === 1) {
+                                  //   //   const val = e.target.value;
+                                  //   //   setValue("splits.0.Amount", val, { shouldValidate: true, shouldDirty: true });
+                                  //   // }
+                                  //   clearErrors("splits.0.Amount"); // already there ✅
+                                  // }}
+                                  className="form-control"
+                                />
+                              </div>
+
+
+
+
+                              <div style={{ width: "100%" }}
+                                className="flex  gap-2 items-center ">
+                                {/* className="flex items-center gap-2 justify-end ml-auto" */}
+
+
+                                <span className="font-medium whitespace-nowrap">Balance Due</span>
+                                <input
+                                  style={{
+                                    backgroundColor: "transparent", marginBottom: "0px",
+                                    height: "1rem", width: "100%"
+                                  }}
+                                  type="text"
+                                  className="form-control  "
+                                  {...register("Balance_Due")}
+
+                                  readOnly
+                                />
+                              </div>
                             </div>
-
-
-                            <input
-                              type="text"
-                              {...register("Total_Received")}
-                              style={{ marginBottom: "0px", height: "1rem", width: "100%" }}
-                              readOnly
-                              //readOnly={splitsWatch.length > 1}
-                              // onChange={(e) => {
-                              //   //if (splitsWatch.length > 1) return;
-                              //   let val = e.target.value.replace(/[^0-9.]/g, "");
-
-                              //   // Allow only one dot
-                              //   const parts = val.split(".");
-                              //   if (parts.length > 2) val = parts[0] + "." + parts.slice(1).join("");
-
-                              //   // Limit to 2 decimals
-                              //   if (val.includes(".")) {
-                              //     const [int, dec] = val.split(".");
-                              //     val = int + "." + dec.slice(0, 2);
-                              //   }
-
-                              //   e.target.value = val;
-                              //   setValue("Total_Received", val);
-
-                              //   const totalReceived = parseFloat(val || 0);
-                              //   const totalAmount = parseFloat(watch("Total_Amount") || 0);
-                              //   setValue("Balance_Due", (totalAmount - totalReceived).toFixed(2));
-                              //   // if (splitsWatch.length === 1) {
-                              //   //   const val = e.target.value;
-                              //   //   setValue("splits.0.Amount", val, { shouldValidate: true, shouldDirty: true });
-                              //   // }
-                              //   clearErrors("splits.0.Amount"); // already there ✅
-                              // }}
-                              className="form-control"
-                            />
-                          </div>
-
-
-
-
-                          <div style={{ width: "100%" }}
-                            className="flex  gap-2 items-center ">
-                            {/* className="flex items-center gap-2 justify-end ml-auto" */}
-
-                          
-                            <span className="font-medium whitespace-nowrap">Balance Due</span>
-                            <input
-                              style={{
-                                backgroundColor: "transparent", marginBottom: "0px",
-                                height: "1rem", width: "100%"
-                              }}
-                              type="text"
-                              className="form-control  "
-                              {...register("Balance_Due")}
-
-                              readOnly
-                            />
-                          </div>
-                          </div>
                           </div>
                         </div>
                       </div>

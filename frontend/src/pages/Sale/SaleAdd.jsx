@@ -202,6 +202,7 @@ function ItemDropdownVirtualized({
     </div >
   );
 }
+
 export default function SaleAdd() {
 
   const dispatch = useDispatch();
@@ -456,15 +457,14 @@ export default function SaleAdd() {
       Terms_Conditions_Id: null,
       Terms_Conditions_Description: "",
 
-      // splits: [
-      //   {
-      //     Payment_Type: "Cash",
-      //     Bank_Account_Id: null,
-      //     Reference_Number: "",
-      //     Amount: "",
-      //   },
-      // ],
-      splits: [],
+
+      splits: [
+        {
+          Payment_Type: "Cash",
+          Bank_Account_Id: null,
+          Amount: "",
+        },
+      ],
       exchanges: [],
       items: [
         {
@@ -1342,13 +1342,14 @@ export default function SaleAdd() {
 
     const payload = {
       ...data,
-
+      Sale_Category: data.Sale_Category || "",
+      Sale_Per_Unit_Price: Number(data.Sale_Per_Unit_Price) || 0,
       items: itemsWithDefaults,
       exchanges: validExchanges,
       splits: validSplits,
 
       // Invoice-level fields
-      Delivery_Date: data.Delivery_Date || null,
+
       Tax_Type: data.Tax_Type || "None",
 
       Huid_Charges_Amount:
@@ -3326,8 +3327,8 @@ export default function SaleAdd() {
 
                   {categoryOpen && (
                     <div
+                      style={{ width: "40rem" }}
                       className="absolute z-30 w-full bg-white border border-gray-300 rounded-md shadow-lg"
-                      style={{ minWidth: "32rem" }}
                     >
                       {/* Add Category */}
                       <div
@@ -3352,30 +3353,39 @@ export default function SaleAdd() {
                       {/* Column Header */}
                       <div
                         className="grid text-xs font-semibold bg-gray-100 border-b"
-                        style={{
-                          gridTemplateColumns: "40% 30% 30%",
-                        }}
+                        style={{ gridTemplateColumns: "10% 40% 20% 30%" }}
                       >
+                        <div className="px-3 py-2">SL.NO</div>
                         <div className="px-3 py-2">CATEGORY</div>
                         <div className="px-3 py-2">HUID CHARGES</div>
                         <div className="px-3 py-2">RATE PER GRAM</div>
                       </div>
 
-                      {/* Category Rows */}
+                      {/* Scroll Viewport */}
                       <div
+                        className="item-dropdown-scroll"
                         style={{
-                          maxHeight: 240,
+                          height: Math.min(
+                            Math.max(
+                              (categories || []).filter((cat) =>
+                                String(cat?.Item_Category || "")
+                                  .toLowerCase()
+                                  .includes(categorySearch.toLowerCase())
+                              ).length,
+                              1
+                            ) * 44,
+                            240
+                          ),
                           overflowY: "auto",
+                          position: "relative",
                         }}
                       >
-                        {(categories || [])
-                          .filter((cat) =>
-                            String(cat?.Item_Category || "")
-                              .toLowerCase()
-                              .includes(categorySearch.toLowerCase())
-                          )
-                          .length === 0 ? (
-                          <div className="px-3 py-2 text-gray-400 text-center text-sm">
+                        {(categories || []).filter((cat) =>
+                          String(cat?.Item_Category || "")
+                            .toLowerCase()
+                            .includes(categorySearch.toLowerCase())
+                        ).length === 0 ? (
+                          <div className="px-3 py-2 text-gray-400 text-center">
                             No Category found
                           </div>
                         ) : (
@@ -3391,14 +3401,20 @@ export default function SaleAdd() {
                                 onMouseDown={(e) => {
                                   e.preventDefault();
                                   handleSelect(cat);
+                                  setCategorySearch(cat.Item_Category);
+                                  setCategoryOpen(false);
                                 }}
                                 className="grid hover:bg-gray-100 cursor-pointer text-sm"
                                 style={{
-                                  gridTemplateColumns: "40% 30% 30%",
-                                  height: 44,
+                                  gridTemplateColumns: "10% 40% 20% 30%",
+                                  height: "44px",
                                   alignItems: "center",
                                 }}
                               >
+                                <div className="px-3">
+                                  {index + 1}
+                                </div>
+
                                 <div className="px-3 truncate">
                                   {cat.Item_Category}
                                 </div>
@@ -3417,23 +3433,43 @@ export default function SaleAdd() {
                     </div>
                   )}
 
-                  <input
-                    type="hidden"
-                    {...register("Sale_Category")}
-                  />
+                  <input type="hidden" {...register("Sale_Category")} />
                 </div>
 
 
 
                 {/* HUID Charges */}
+
                 <div>
                   <span className="block mb-1">HUID Charges</span>
 
                   <input
-                    type="number"
-                    {...register("Huid_Charges_Amount")}
+                    type="text"
+                    inputMode="decimal"
                     placeholder="Enter HUID charges"
                     className="w-full h-[38px] outline-none border-b-2 border-gray-300 text-gray-900"
+                    {...register("Huid_Charges_Amount")}
+                    onChange={(e) => {
+                      let charges = e.target.value.replace(/[^0-9.]/g, "");
+
+                      const parts = charges.split(".");
+
+                      if (parts.length > 2) {
+                        charges = parts[0] + "." + parts.slice(1).join("");
+                      }
+
+                      if (charges.includes(".")) {
+                        const [intPart, decPart] = charges.split(".");
+                        charges = intPart + "." + decPart.slice(0, 2);
+                      }
+
+                      e.target.value = charges;
+
+                      setValue("Huid_Charges_Amount", charges, {
+                        shouldDirty: true,
+                        shouldValidate: true,
+                      });
+                    }}
                   />
                 </div>
 
@@ -3442,13 +3478,87 @@ export default function SaleAdd() {
                   <span className="block mb-1">Rate Per Gram</span>
 
                   <input
-                    type="number"
-                    {...register("Sale_Per_Unit_Price")}
+                    type="text"
+                    inputMode="decimal"
                     placeholder="Enter rate per gram"
                     className="w-full h-[38px] outline-none border-b-2 border-gray-300 text-gray-900"
+                    {...register("Sale_Per_Unit_Price", {
+                      onChange: (e) => {
+                        let rate = e.target.value.replace(/[^0-9.]/g, "");
+
+                        const parts = rate.split(".");
+
+                        if (parts.length > 2) {
+                          rate = parts[0] + "." + parts.slice(1).join("");
+                        }
+
+                        if (rate.includes(".")) {
+                          const [intPart, decPart] = rate.split(".");
+                          rate = intPart + "." + decPart.slice(0, 2);
+                        }
+
+                        e.target.value = rate;
+
+                        // UPDATE ALL EXISTING EXCHANGE RATES
+                        const currentExchanges = getValues("exchanges") || [];
+
+                        currentExchanges.forEach((exchange, i) => {
+                          setValue(`exchanges.${i}.Rate`, rate, {
+                            shouldValidate: true,
+                            shouldDirty: true,
+                          });
+
+                          const amount = (
+                            (Number(exchange.Quantity) || 0) *
+                            (Number(rate) || 0)
+                          ).toFixed(2);
+
+                          setValue(`exchanges.${i}.Amount`, amount, {
+                            shouldValidate: true,
+                            shouldDirty: true,
+                          });
+                        });
+
+                        // YOUR EXISTING ITEM PRICE CALCULATION
+                        const currentItems = getValues("items") || [];
+
+                        currentItems.forEach((item, i) => {
+                          const unit = item.Item_Unit;
+
+                          if (!unit) return;
+
+                          const calculatedPrice = getCategorySalePerUnitPrice(rate, unit);
+
+                          setValue(`items.${i}.Sale_Price`, calculatedPrice, {
+                            shouldValidate: true,
+                            shouldDirty: true,
+                          });
+
+                          baseSalePriceRef.current[i] =
+                            Number(calculatedPrice) || 0;
+
+                          baseSaleUnitRef.current[i] = unit;
+
+                          const { Amount } = calculateRowAmount(
+                            {
+                              ...item,
+                              Sale_Price: calculatedPrice,
+                            },
+                            i,
+                            currentItems
+                          );
+
+                          setValue(`items.${i}.Amount`, Amount, {
+                            shouldValidate: true,
+                            shouldDirty: true,
+                          });
+                        });
+
+                        syncTotalsAfterItemChange();
+                      },
+                    })}
                   />
                 </div>
-
               </div>
 
 
@@ -3528,12 +3638,12 @@ export default function SaleAdd() {
 
 
               {/* ADD CATEGORY MODAL */}
-              {showModal && (
+              {/* {showModal && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4">
 
                   <div className="bg-white w-full max-w-md rounded-lg shadow-xl">
 
-                    {/* Modal Header */}
+                    
                     <div className="flex items-center justify-between px-5 py-4 border-b">
                       <h2 className="text-lg font-semibold text-gray-800">
                         Add Category
@@ -3551,7 +3661,7 @@ export default function SaleAdd() {
                       </button>
                     </div>
 
-                    {/* Modal Body */}
+                    
                     <div className="p-5">
                       <label className="block text-sm font-medium text-gray-700 mb-2">
                         Category Name
@@ -3567,7 +3677,7 @@ export default function SaleAdd() {
                       />
                     </div>
 
-                    {/* Modal Footer */}
+                  
                     <div className="flex justify-end gap-3 px-5 py-4 border-t">
 
                       <button
@@ -3592,7 +3702,7 @@ export default function SaleAdd() {
                     </div>
                   </div>
                 </div>
-              )}
+              )} */}
 
 
 
@@ -3795,113 +3905,7 @@ export default function SaleAdd() {
                                     // NO EXACT ITEM FOUND
                                     // =====================================================
 
-                                    // if (!matchedItem?.Item_Id) {
-                                    //   committedItemRef.current[i] = "";
 
-                                    //   setValue(`items.${i}.Item_Id`, "", {
-                                    //     shouldValidate: true,
-                                    //     shouldDirty: true,
-                                    //   });
-
-                                    //   // setValue(`items.${i}.Item_Category`, "", {
-                                    //   //   shouldValidate: true,
-                                    //   //   shouldDirty: true,
-                                    //   // });
-
-                                    //   setValue(`items.${i}.Item_HSN`, "", {
-                                    //     shouldValidate: true,
-                                    //     shouldDirty: true,
-                                    //   });
-                                    //   setValue(`items.${i}.Item_Purity`, "", {
-                                    //     shouldValidate: true,
-                                    //     shouldDirty: true,
-                                    //   });
-
-                                    //   // setValue(`items.${i}.Sale_Price`, "", {
-                                    //   //   shouldValidate: true,
-                                    //   //   shouldDirty: true,
-                                    //   // });
-                                    //   // const selectedUnit =
-                                    //   //   currentRow.Item_Unit ||
-                                    //   //   rows[i]?.Primary_Unit ||
-                                    //   //   "";
-
-                                    //   const categoryRatePerGram = getValues("Sale_Price");
-
-                                    //   const newItemSalePrice = getCategorySalePerUnitPrice(
-                                    //     categoryRatePerGram,
-                                    //     selectedUnit
-                                    //   );
-
-                                    //   setValue(`items.${i}.Sale_Price`, newItemSalePrice, {
-                                    //     shouldValidate: true,
-                                    //     shouldDirty: true,
-                                    //   });
-
-                                    //   baseSalePriceRef.current[i] =Number(newItemSalePrice) || 0;
-
-                                    //   //baseSaleUnitRef.current[i] = selectedUnit;
-                                    //   // setValue(`items.${i}.Discount_On_Purchase_Price`, "", {
-                                    //   //   shouldValidate: true,
-                                    //   //   shouldDirty: true,
-                                    //   // });
-
-                                    //   // setValue(`items.${i}.Discount_Type_On_Purchase_Price`, "Percentage", {
-                                    //   //   shouldValidate: true,
-                                    //   //   shouldDirty: true,
-                                    //   // });
-                                    //   // setValue(`items.${i}.Tax_Amount`, "", {
-                                    //   //   shouldValidate: true,
-                                    //   //   shouldDirty: true,
-                                    //   // });
-                                    //   setValue(`items.${i}.Amount`, "", {
-                                    //     shouldValidate: true,
-                                    //     shouldDirty: true,
-                                    //   });
-
-                                    //   // setValue(`items.${i}.Tax_Type`, "None", {
-                                    //   //   shouldValidate: true,
-                                    //   //   shouldDirty: true,
-                                    //   // });
-
-                                    //   // setValue(`items.${i}.MRP`, "", {
-                                    //   //   shouldValidate: true,
-                                    //   //   shouldDirty: true,
-                                    //   // });
-                                    //   // setValue(`items.${i}.Discount_On_Sale_Price`, "", {
-                                    //   //   shouldValidate: true,
-                                    //   //   shouldDirty: true,
-                                    //   // });
-                                    //   // setValue(`items.${i}.Discount_Type_On_Sale_Price`, "Percentage",
-                                    //   //   {
-                                    //   //     shouldValidate: true,
-                                    //   //     shouldDirty: true,
-                                    //   //   });
-
-                                    //   // setValue(`items.${i}.Item_Unit`, "", {
-                                    //   //   shouldValidate: true,
-                                    //   //   shouldDirty: true,
-                                    //   // });
-                                    //   // setRows((prev) => {
-                                    //   //   const updated = [...prev];
-
-                                    //   //   updated[i] = {
-                                    //   //     ...updated[i],
-                                    //   //     Purchase_Price: "",
-                                    //   //     Tax_Amount: "",
-                                    //   //   };
-
-                                    //   //   return updated;
-                                    //   // });
-
-                                    //   handleRowChange(i, "isExistingItem", false);
-                                    //   handleRowChange(i, "Primary_Unit", null);
-                                    //   handleRowChange(i, "Secondary_Unit", null);
-                                    //   handleRowChange(i, "Available_Units", []);
-                                    //   handleRowChange(i, "itemOpen", false);
-
-                                    //   return;
-                                    // }
                                     if (!matchedItem?.Item_Id) {
                                       committedItemRef.current[i] = "";
 
@@ -4558,10 +4562,7 @@ export default function SaleAdd() {
                                       shouldDirty: true,
                                     });
 
-                                    // setValue(`items.${i}.Purchase_Price`, "", {
-                                    //   shouldValidate: true,
-                                    //   shouldDirty: true,
-                                    // });
+
 
                                     // setValue(`items.${i}.Sale_Price`, "", {
                                     //   shouldValidate: true,
@@ -4953,11 +4954,9 @@ export default function SaleAdd() {
                                         // Discount_Type_On_Sale_Price:
                                         //   masterSaleDiscountType,
 
-                                        Tax_Type:
-                                          it.Tax_Type || itemsValues[i]?.Tax_Type || "None",
+                                        //Tax_Type:it.Tax_Type || itemsValues[i]?.Tax_Type || "None",
 
-                                        Item_Unit:
-                                          it.Primary_Unit || "",
+                                        Item_Unit: it.Primary_Unit || "",
                                       },
                                       i,
                                       itemsValues
@@ -5688,6 +5687,7 @@ export default function SaleAdd() {
                           <div className="d-flex align-items-center">
                             <input
                               type="text"
+                              inputMode="decimal"
                               className="form-control"
                               style={{ width: "100%", marginBottom: "0px" }}
                               {...register(`items.${i}.Sale_Price`)}
@@ -6151,29 +6151,29 @@ export default function SaleAdd() {
                                   backgroundColor: "#f3f4f6",
                                 }}
                                 {...register("Huid_Charges_Amount")}
-                                // onChange={(e) => {
-                                //   let val = e.target.value.replace(/[^0-9.]/g, "");
+                              // onChange={(e) => {
+                              //   let val = e.target.value.replace(/[^0-9.]/g, "");
 
-                                //   const parts = val.split(".");
-                                //   if (parts.length > 2) {
-                                //     val = parts[0] + "." + parts.slice(1).join("");
-                                //   }
+                              //   const parts = val.split(".");
+                              //   if (parts.length > 2) {
+                              //     val = parts[0] + "." + parts.slice(1).join("");
+                              //   }
 
-                                //   if (val.includes(".")) {
-                                //     const [int, dec] = val.split(".");
-                                //     val = int + "." + dec.slice(0, 2);
-                                //   }
+                              //   if (val.includes(".")) {
+                              //     const [int, dec] = val.split(".");
+                              //     val = int + "." + dec.slice(0, 2);
+                              //   }
 
-                                //   e.target.value = val;
+                              //   e.target.value = val;
 
-                                //   setValue("Huid_Charges_Amount", val, {
-                                //     shouldValidate: true,
-                                //     shouldDirty: true,
-                                //   });
+                              //   setValue("Huid_Charges_Amount", val, {
+                              //     shouldValidate: true,
+                              //     shouldDirty: true,
+                              //   });
 
-                                //   // Immediately update Total_Amount and Balance_Due
-                                //   syncTotalsAfterItemChange();
-                                // }}
+                              //   // Immediately update Total_Amount and Balance_Due
+                              //   syncTotalsAfterItemChange();
+                              // }}
                               />
                             </div>
 
@@ -7283,15 +7283,25 @@ export default function SaleAdd() {
 
                           <button
                             type="button"
+                            // onClick={() =>
+                            //   appendExchange({
+                            //     Item_Name: "",
+                            //     Quantity: "",
+                            //     Rate: "",
+                            //     Amount: "0",
+                            //   })
+                            // }
                             onClick={() =>
                               appendExchange({
                                 Item_Name: "",
                                 Quantity: "",
-                                Rate: "",
-                                Amount: "0",
+                                Rate: getValues("Sale_Per_Unit_Price") || "",
+                                Amount: (
+                                  (Number(getValues("Sale_Per_Unit_Price")) || 0) * 0
+                                ).toFixed(2),
                               })
                             }
-                            className="text-[#4CA1AF] text-sm font-medium hover:underline self-start mt-2"
+                            className=" text-sm font-medium hover:underline self-start mt-2"
                             style={{
                               background: "transparent",
                               border: "none",
@@ -7475,17 +7485,17 @@ export default function SaleAdd() {
                             })}
 
                             {/* ADD ANOTHER PAYMENT */}
+
                             <button
                               type="button"
                               onClick={() =>
                                 appendSplit({
                                   Payment_Type: "",
                                   Bank_Account_Id: null,
-                                  //Reference_Number: "",
                                   Amount: "",
                                 })
                               }
-                              className="text-[#4CA1AF] text-sm font-medium hover:underline self-start"
+                              className=" text-sm font-medium hover:underline self-start"
                               style={{
                                 background: "transparent",
                                 border: "none",
