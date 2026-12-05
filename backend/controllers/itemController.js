@@ -7630,6 +7630,7 @@ Free_Quantity:Number(row.Free_Quantity) > 0? Number(row.Free_Quantity): null,
 //   }
 // };
 
+
 const addCategory = async (req, res, next) => {
   let connection;
 
@@ -7643,105 +7644,120 @@ const addCategory = async (req, res, next) => {
       Rate_Per_Gram = 0,
     } = req.body;
 
-    if (!Item_Category?.trim()) {
+    // Category name is mandatory
+    if (!Item_Category || !Item_Category.trim()) {
       await connection.rollback();
+
       return res.status(400).json({
         success: false,
-        message: "Item Category is required",
+        message: "Item Category is required.",
       });
     }
 
-    // Validate HUID Charges
-    const huidCharges = Number(HUID_Charges);
+    // HUID Charges is optional
+    const huidValue =
+      HUID_Charges === "" || HUID_Charges === null ||
+      HUID_Charges === undefined
+        ? 0
+        : HUID_Charges;
+
+    const huidCharges = Number(huidValue);
 
     if (
       !Number.isFinite(huidCharges) ||
       huidCharges < 0 ||
-      !/^\d+(\.\d{1,2})?$/.test(String(HUID_Charges))
+      !/^\d+(\.\d{1,2})?$/.test(String(huidValue))
     ) {
       await connection.rollback();
+
       return res.status(400).json({
         success: false,
-        message: "HUID Charges must be a valid non-negative amount.",
+        message: "HUID Charges must be a valid non-negative amount with up to 2 decimal places.",
       });
     }
 
-    // Validate Rate Per Gram
-    const ratePerGram = Number(Rate_Per_Gram);
+    // Rate Per Gram is optional
+    const rateValue =
+      Rate_Per_Gram === "" || Rate_Per_Gram === null ||
+      Rate_Per_Gram === undefined
+        ? 0
+        : Rate_Per_Gram;
+
+    const ratePerGram = Number(rateValue);
 
     if (
       !Number.isFinite(ratePerGram) ||
       ratePerGram < 0 ||
-      !/^\d+(\.\d{1,2})?$/.test(String(Rate_Per_Gram))
+      !/^\d+(\.\d{1,2})?$/.test(String(rateValue))
     ) {
       await connection.rollback();
+
       return res.status(400).json({
         success: false,
-        message: "Rate per gram must be a valid non-negative amount with up to 2 decimal places.",
+        message: "Rate Per Gram must be a valid non-negative amount with up to 2 decimal places.",
       });
     }
 
     // Normalize category name
     const normalizedCategory = Item_Category.trim().replace(/\s+/g, " ");
 
-    // Check duplicate (case-insensitive)
+    // Check duplicate category
     const [existing] = await connection.query(
       `SELECT Category_Id
        FROM add_category
-       WHERE LOWER(TRIM(Item_Category)) = ?`,
+       WHERE LOWER(TRIM(Item_Category)) = ?
+       LIMIT 1`,
       [normalizedCategory.toLowerCase()]
     );
 
     if (existing.length > 0) {
       await connection.rollback();
+
       return res.status(400).json({
         success: false,
         message: "Category already exists.",
       });
     }
 
-    // Generate Category_Id
-    let categoryId = "CAT001";
-
+    // Generate Category ID
     const [last] = await connection.query(
       `SELECT Category_Id
        FROM add_category
        ORDER BY id DESC
-       LIMIT 1`
+       LIMIT 1
+       FOR UPDATE`
     );
+
+    let categoryId = "CAT001";
 
     if (last.length > 0) {
-      const lastId = last[0].Category_Id;
-      const nextNumber = parseInt(lastId.replace("CAT", ""), 10) + 1;
+      const lastNumber = parseInt(
+        last[0].Category_Id.replace("CAT", ""),
+        10
+      );
 
-      categoryId = "CAT" + nextNumber.toString().padStart(3, "0");
+      categoryId =
+        "CAT" + (lastNumber + 1).toString().padStart(3, "0");
     }
 
-    // Insert category
+    // Insert category into one table
     const [result] = await connection.execute(
       `INSERT INTO add_category
-        (
-          Category_Id,
-          Item_Category,
-          HUID_Charges,
-          created_at,
-          updated_at
-        )
-       VALUES (?, ?, ?, NOW(), NOW())`,
-      [categoryId, normalizedCategory, huidCharges]
-    );
-
-    // Insert initial category rate
-    await connection.execute(
-      `INSERT INTO category_rates
-        (
-          Category_Id,
-          Rate_Per_Gram,
-          created_at,
-          updated_at
-        )
-       VALUES (?, ?, NOW(), NOW())`,
-      [categoryId, ratePerGram]
+       (
+         Category_Id,
+         Item_Category,
+         HUID_Charges,
+         Rate_Per_Gram,
+         created_at,
+         updated_at
+       )
+       VALUES (?, ?, ?, ?, NOW(), NOW())`,
+      [
+        categoryId,
+        normalizedCategory,
+        huidCharges,
+        ratePerGram,
+      ]
     );
 
     await connection.commit();
@@ -7759,13 +7775,146 @@ const addCategory = async (req, res, next) => {
   } catch (err) {
     if (connection) await connection.rollback();
 
-    console.error("❌ Error adding category:", err);
+    console.error("Error adding category:", err);
     next(err);
 
   } finally {
     if (connection) connection.release();
   }
 };
+
+// const editCategory = async (req, res, next) => {
+//   let connection;
+
+//   try {
+//     connection = await db.getConnection();
+//     await connection.beginTransaction();
+
+//     const { categoryId } = req.params;
+//     const { Item_Category, HUID_Charges } = req.body;
+
+//     if (!categoryId) {
+//       await connection.rollback();
+//       return res.status(400).json({
+//         success: false,
+//         message: "Category ID is required.",
+//       });
+//     }
+
+//     if (!Item_Category?.trim()) {
+//       await connection.rollback();
+//       return res.status(400).json({
+//         success: false,
+//         message: "Item Category is required.",
+//       });
+//     }
+
+//     const normalizedCategory = Item_Category.trim().replace(/\s+/g, " ");
+
+//     // Get existing category
+//     const [[existingCategory]] = await connection.query(
+//       `
+//       SELECT Category_Id, Item_Category, HUID_Charges
+//       FROM add_category
+//       WHERE Category_Id = ?
+//       LIMIT 1
+//       `,
+//       [categoryId]
+//     );
+
+//     if (!existingCategory) {
+//       await connection.rollback();
+//       return res.status(404).json({
+//         success: false,
+//         message: "Category not found.",
+//       });
+//     }
+
+//     const oldCategoryName = existingCategory.Item_Category;
+
+//     // Preserve existing HUID Charges if not provided
+//     const huidCharges =
+//       HUID_Charges === undefined
+//         ? Number(existingCategory.HUID_Charges || 0)
+//         : Number(HUID_Charges);
+
+//     // Validate HUID Charges
+//     if (
+//       !Number.isFinite(huidCharges) ||
+//       huidCharges < 0 ||
+//       !/^\d+(\.\d{1,2})?$/.test(String(
+//         HUID_Charges === undefined
+//           ? existingCategory.HUID_Charges ?? 0
+//           : HUID_Charges
+//       ))
+//     ) {
+//       await connection.rollback();
+
+//       return res.status(400).json({
+//         success: false,
+//         message: "HUID Charges must be a valid non-negative amount with up to 2 decimal places.",
+//       });
+//     }
+
+//     // Duplicate check
+//     const [duplicate] = await connection.query(
+//       `
+//       SELECT Category_Id
+//       FROM add_category
+//       WHERE LOWER(TRIM(Item_Category)) = ?
+//       AND Category_Id <> ?
+//       `,
+//       [normalizedCategory.toLowerCase(), categoryId]
+//     );
+
+//     if (duplicate.length > 0) {
+//       await connection.rollback();
+//       return res.status(400).json({
+//         success: false,
+//         message: "Category already exists.",
+//       });
+//     }
+
+//     // Update category master
+//     await connection.query(
+//       `
+//       UPDATE add_category
+//       SET
+//         Item_Category = ?,
+//         HUID_Charges = ?,
+//         updated_at = NOW()
+//       WHERE Category_Id = ?
+//       `,
+//       [normalizedCategory, huidCharges, categoryId]
+//     );
+
+//     // Update all items using old category name
+//     await connection.query(
+//       `
+//       UPDATE add_item
+//       SET Item_Category = ?
+//       WHERE TRIM(Item_Category) = TRIM(?)
+//       `,
+//       [normalizedCategory, oldCategoryName]
+//     );
+
+//     await connection.commit();
+
+//     return res.status(200).json({
+//       success: true,
+//       message: "Category updated successfully.",
+//       Category_Id: categoryId,
+//       Item_Category: normalizedCategory,
+//       HUID_Charges: huidCharges,
+//     });
+//   } catch (err) {
+//     if (connection) await connection.rollback();
+//     console.error("❌ Error updating category:", err);
+//     next(err);
+//   } finally {
+//     if (connection) connection.release();
+//   }
+// };
 
 const editCategory = async (req, res, next) => {
   let connection;
@@ -7775,8 +7924,13 @@ const editCategory = async (req, res, next) => {
     await connection.beginTransaction();
 
     const { categoryId } = req.params;
-    const { Item_Category, HUID_Charges } = req.body;
+    const {
+      Item_Category,
+      HUID_Charges,
+      Rate_Per_Gram,
+    } = req.body;
 
+    // Category ID validation
     if (!categoryId) {
       await connection.rollback();
       return res.status(400).json({
@@ -7785,7 +7939,11 @@ const editCategory = async (req, res, next) => {
       });
     }
 
-    if (!Item_Category?.trim()) {
+    // Category name is mandatory
+    if (
+      typeof Item_Category !== "string" ||
+      !Item_Category.trim()
+    ) {
       await connection.rollback();
       return res.status(400).json({
         success: false,
@@ -7793,12 +7951,18 @@ const editCategory = async (req, res, next) => {
       });
     }
 
-    const normalizedCategory = Item_Category.trim().replace(/\s+/g, " ");
+    const normalizedCategory = Item_Category
+      .trim()
+      .replace(/\s+/g, " ");
 
     // Get existing category
     const [[existingCategory]] = await connection.query(
       `
-      SELECT Category_Id, Item_Category, HUID_Charges
+      SELECT
+        Category_Id,
+        Item_Category,
+        HUID_Charges,
+        Rate_Per_Gram
       FROM add_category
       WHERE Category_Id = ?
       LIMIT 1
@@ -7816,31 +7980,54 @@ const editCategory = async (req, res, next) => {
 
     const oldCategoryName = existingCategory.Item_Category;
 
-    // Preserve existing HUID Charges if not provided
+    // Preserve existing values if optional fields are not provided
     const huidCharges =
       HUID_Charges === undefined
-        ? Number(existingCategory.HUID_Charges || 0)
+        ? Number(existingCategory.HUID_Charges ?? 0)
         : Number(HUID_Charges);
 
-    // Validate HUID Charges
+    const ratePerGram =
+      Rate_Per_Gram === undefined
+        ? Number(existingCategory.Rate_Per_Gram ?? 0)
+        : Number(Rate_Per_Gram);
+
+    // Validate HUID Charges only when provided
     if (
-      !Number.isFinite(huidCharges) ||
-      huidCharges < 0 ||
-      !/^\d+(\.\d{1,2})?$/.test(String(
-        HUID_Charges === undefined
-          ? existingCategory.HUID_Charges ?? 0
-          : HUID_Charges
-      ))
+      HUID_Charges !== undefined &&
+      (
+        HUID_Charges === "" ||
+        !Number.isFinite(huidCharges) ||
+        huidCharges < 0 ||
+        !/^\d+(\.\d{1,2})?$/.test(String(HUID_Charges))
+      )
     ) {
       await connection.rollback();
-
       return res.status(400).json({
         success: false,
-        message: "HUID Charges must be a valid non-negative amount with up to 2 decimal places.",
+        message:
+          "HUID Charges must be a valid non-negative amount with up to 2 decimal places.",
       });
     }
 
-    // Duplicate check
+    // Validate Rate Per Gram only when provided
+    if (
+      Rate_Per_Gram !== undefined &&
+      (
+        Rate_Per_Gram === "" ||
+        !Number.isFinite(ratePerGram) ||
+        ratePerGram < 0 ||
+        !/^\d+(\.\d{1,2})?$/.test(String(Rate_Per_Gram))
+      )
+    ) {
+      await connection.rollback();
+      return res.status(400).json({
+        success: false,
+        message:
+          "Rate Per Gram must be a valid non-negative amount with up to 2 decimal places.",
+      });
+    }
+
+    // Check duplicate category name
     const [duplicate] = await connection.query(
       `
       SELECT Category_Id
@@ -7866,13 +8053,19 @@ const editCategory = async (req, res, next) => {
       SET
         Item_Category = ?,
         HUID_Charges = ?,
+        Rate_Per_Gram = ?,
         updated_at = NOW()
       WHERE Category_Id = ?
       `,
-      [normalizedCategory, huidCharges, categoryId]
+      [
+        normalizedCategory,
+        huidCharges,
+        ratePerGram,
+        categoryId,
+      ]
     );
 
-    // Update all items using old category name
+    // Update all items using the old category name
     await connection.query(
       `
       UPDATE add_item
@@ -7890,30 +8083,63 @@ const editCategory = async (req, res, next) => {
       Category_Id: categoryId,
       Item_Category: normalizedCategory,
       HUID_Charges: huidCharges,
+      Rate_Per_Gram: ratePerGram,
     });
+
   } catch (err) {
     if (connection) await connection.rollback();
+
     console.error("❌ Error updating category:", err);
     next(err);
+
   } finally {
     if (connection) connection.release();
   }
 };
+
+
 // const getAllCategories = async (req, res, next) => {
 //   let connection;
+
 //   try {
 //     connection = await db.getConnection();
-//     const [rows] = await db.query("SELECT * FROM add_category  ORDER BY created_at DESC");
+
+//     const [rows] = await connection.query(
+//       `
+//       SELECT
+//         ac.*,
+//         COALESCE(cr.Rate_Per_Gram, 0.00) AS Rate_Per_Gram
+
+//       FROM add_category ac
+
+//       LEFT JOIN (
+//         SELECT
+//           Category_Id,
+//           Rate_Per_Gram
+//         FROM category_rates
+//         WHERE Rate_Id IN (
+//           SELECT MAX(Rate_Id)
+//           FROM category_rates
+//           GROUP BY Category_Id
+//         )
+//       ) cr
+//         ON cr.Category_Id = ac.Category_Id
+
+//       ORDER BY ac.created_at DESC
+//       `
+//     );
+
 //     return res.status(200).json(rows);
+
 //   } catch (err) {
-//     if (connection) connection.release();
+//     if (connection) await connection.rollback();
 //     console.error("❌ Error getting all categories:", err);
 //     next(err);
-//     // return res.status(500).json({ message: "Internal Server Error" });
+
 //   } finally {
 //     if (connection) connection.release();
 //   }
-// }
+// };
 
 const getAllCategories = async (req, res, next) => {
   let connection;
@@ -7924,32 +8150,20 @@ const getAllCategories = async (req, res, next) => {
     const [rows] = await connection.query(
       `
       SELECT
-        ac.*,
-        COALESCE(cr.Rate_Per_Gram, 0.00) AS Rate_Per_Gram
-
-      FROM add_category ac
-
-      LEFT JOIN (
-        SELECT
-          Category_Id,
-          Rate_Per_Gram
-        FROM category_rates
-        WHERE Rate_Id IN (
-          SELECT MAX(Rate_Id)
-          FROM category_rates
-          GROUP BY Category_Id
-        )
-      ) cr
-        ON cr.Category_Id = ac.Category_Id
-
-      ORDER BY ac.created_at DESC
+        Category_Id,
+        Item_Category,
+        HUID_Charges,
+        Rate_Per_Gram,
+        created_at,
+        updated_at
+      FROM add_category
+      ORDER BY created_at DESC
       `
     );
 
     return res.status(200).json(rows);
 
   } catch (err) {
-    if (connection) await connection.rollback();
     console.error("❌ Error getting all categories:", err);
     next(err);
 
@@ -7957,6 +8171,7 @@ const getAllCategories = async (req, res, next) => {
     if (connection) connection.release();
   }
 };
+
 const getAllCategoriesCursor = async (req, res, next) => {
   let connection;
 

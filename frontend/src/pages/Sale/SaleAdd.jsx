@@ -42,6 +42,7 @@ import { useGetAllTransactionsSettingsQuery, useGetTransactionPrefixesByTypeQuer
 
 import VirtualPartyScrollList from "../../components/VirtualPartyScrollList";
 import { reportApi } from "../../redux/api/reportApi";
+import AddItemCategoryModal from "../../components/Modal/AddItemCategoryModal";
 function ItemDropdownVirtualized({
 
   items,
@@ -385,7 +386,7 @@ export default function SaleAdd() {
   const [getItemByName] = useLazyGetItemByNameQuery();
 
   const { data: banks = [], refetch: refetchBanks } = useGetAllBankAccountsQuery();
-  const { data: categories } = useGetAllCategoriesQuery()
+  
 
   const [open, setOpen] = useState(false);
   const [showEditPartyModal, setShowEditPartyModal] = useState(false);
@@ -580,6 +581,12 @@ export default function SaleAdd() {
 
 
   const [addCategory] = useAddCategoryMutation();
+  const [categoryModal, setCategoryModal] = useState({
+    open: false,
+    mode: "add",
+    data: null,
+  });
+  const { data: categories, refetch: refetchCategories } = useGetAllCategoriesQuery();
   const [showAddUnitModal, setShowAddUnitModal] = useState(false);
   const [activeUnitRow, setActiveUnitRow] = useState(null);
   const [showModal, setShowModal] = useState(false);
@@ -3332,10 +3339,17 @@ export default function SaleAdd() {
                     >
                       {/* Add Category */}
                       <div
+                        
                         onMouseDown={(e) => {
                           e.preventDefault();
-                          setShowModal(true);
+
                           setCategoryOpen(false);
+
+                          setCategoryModal({
+                            open: true,
+                            mode: "add",
+                            data: null,
+                          });
                         }}
                         className="flex items-center gap-1.5 px-3 py-2 cursor-pointer"
                         style={{
@@ -3563,7 +3577,7 @@ export default function SaleAdd() {
 
 
               {/* ADD CATEGORY MODAL */}
-              {showModal && (
+              {/* {showModal && (
                 <div
                   style={{
                     position: "fixed",
@@ -3582,7 +3596,7 @@ export default function SaleAdd() {
                     onClick={(e) => e.stopPropagation()}
                   >
 
-                    {/* Close Button */}
+                    
                     <button
                       type="button"
                       onClick={() => {
@@ -3634,75 +3648,12 @@ export default function SaleAdd() {
                     </div>
                   </div>
                 </div>
-              )}
-
-
-              {/* ADD CATEGORY MODAL */}
-              {/* {showModal && (
-                <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4">
-
-                  <div className="bg-white w-full max-w-md rounded-lg shadow-xl">
-
-                    
-                    <div className="flex items-center justify-between px-5 py-4 border-b">
-                      <h2 className="text-lg font-semibold text-gray-800">
-                        Add Category
-                      </h2>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowModal(false);
-                          setNewCategory("");
-                        }}
-                        className="text-gray-500 hover:text-gray-800 text-2xl leading-none"
-                      >
-                        &times;
-                      </button>
-                    </div>
-
-                    
-                    <div className="p-5">
-                      <label className="block text-sm font-medium text-gray-700 mb-2">
-                        Category Name
-                      </label>
-
-                      <input
-                        type="text"
-                        value={newCategory}
-                        onChange={(e) => setNewCategory(e.target.value)}
-                        placeholder="Enter category name"
-                        className="w-full border border-gray-300 rounded-md px-3 py-2 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
-                        autoFocus
-                      />
-                    </div>
-
-                  
-                    <div className="flex justify-end gap-3 px-5 py-4 border-t">
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowModal(false);
-                          setNewCategory("");
-                        }}
-                        className="px-4 py-2 border border-gray-300 rounded-md text-gray-700 hover:bg-gray-100"
-                      >
-                        Cancel
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={handleAddCategory}
-                        className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700"
-                      >
-                        Add Category
-                      </button>
-
-                    </div>
-                  </div>
-                </div>
               )} */}
+              
+
+
+
+
 
 
 
@@ -7708,6 +7659,34 @@ export default function SaleAdd() {
        
         />
       )} */}
+      {categoryModal.open && (
+                <AddItemCategoryModal
+                  mode={categoryModal.mode}
+                  categoryData={categoryModal.data}
+                  onClose={() =>
+                    setCategoryModal({
+                      open: false,
+                      mode: "add",
+                      data: null,
+                    })
+                  }
+                  onSave={async (savedCategory) => {
+                    setCategoryModal({
+                      open: false,
+                      mode: "add",
+                      data: null,
+                    });
+
+                    await refetchCategories();
+
+                    // Automatically select the newly added category.
+                    if (savedCategory?.Item_Category) {
+                      handleSelect(savedCategory);
+                      setCategorySearch(savedCategory.Item_Category);
+                    }
+                  }}
+                />
+              )}
 
       {showAddUnitModal && (
         <AddUnitModal

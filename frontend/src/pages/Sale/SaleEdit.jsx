@@ -44,6 +44,7 @@ import VirtualPartyScrollList from "../../components/VirtualPartyScrollList";
 import { reportApi } from "../../redux/api/reportApi";
 import { termsConditionsApi, useGetAllTermsQuery } from "../../redux/api/termsConditionsApi";
 import TermsAndConditionsSelector from "../../components/TermsAndConditionSelector";
+import AddItemCategoryModal from "../../components/Modal/AddItemCategoryModal";
 function ItemDropdownVirtualized({
 
   items,
@@ -216,7 +217,7 @@ export default function SaleEdit() {
   //console.log("Edit page query:", bankId);
   const { id: Sale_Id } = useParams();
   const { data: banks = [] } = useGetAllBankAccountsQuery();
-  const { data: categories } = useGetAllCategoriesQuery()
+
   //const partyId = location.state?.partyId;
   const dispatch = useDispatch();
   const TAX_RATES = {
@@ -475,7 +476,7 @@ export default function SaleEdit() {
 
   //const { data: items, refetch: refetchItems } = useGetAllItemsQuery();
   // console.log(items);
-  //const { data: categories, isLoading: isLoadingCategories } = useGetAllCategoriesQuery()
+ 
   const [open, setOpen] = useState(false);
 
 
@@ -491,6 +492,12 @@ export default function SaleEdit() {
   // });
 
   const [addCategory] = useAddCategoryMutation();
+    const [categoryModal, setCategoryModal] = useState({
+      open: false,
+      mode: "add",
+      data: null,
+    });
+    const { data: categories, refetch: refetchCategories } = useGetAllCategoriesQuery();
   const [showAddUnitModal, setShowAddUnitModal] = useState(false);
   const [activeUnitRow, setActiveUnitRow] = useState(null);
   const [showModal, setShowModal] = useState(false);
@@ -4059,10 +4066,21 @@ export default function SaleEdit() {
                     >
                       {/* Add Category */}
                       <div
-                        onMouseDown={(e) => {
+                        // onMouseDown={(e) => {
+                        //   e.preventDefault();
+                        //   setShowModal(true);
+                        //   setCategoryOpen(false);
+                        // }}
+                          onMouseDown={(e) => {
                           e.preventDefault();
-                          setShowModal(true);
+
                           setCategoryOpen(false);
+
+                          setCategoryModal({
+                            open: true,
+                            mode: "add",
+                            data: null,
+                          });
                         }}
                         className="flex items-center gap-1.5 px-3 py-2 cursor-pointer"
                         style={{
@@ -4338,6 +4356,8 @@ export default function SaleEdit() {
                   </div>
                 </div>
               )}
+
+              
 
 
               <div className="table-responsive table-desi">
@@ -8570,6 +8590,34 @@ export default function SaleEdit() {
 
         />
       )} */}
+       {categoryModal.open && (
+                              <AddItemCategoryModal
+                                mode={categoryModal.mode}
+                                categoryData={categoryModal.data}
+                                onClose={() =>
+                                  setCategoryModal({
+                                    open: false,
+                                    mode: "add",
+                                    data: null,
+                                  })
+                                }
+                                onSave={async (savedCategory) => {
+                                  setCategoryModal({
+                                    open: false,
+                                    mode: "add",
+                                    data: null,
+                                  });
+              
+                                  await refetchCategories();
+              
+                                  // Automatically select the newly added category.
+                                  if (savedCategory?.Item_Category) {
+                                    handleSelect(savedCategory);
+                                    setCategorySearch(savedCategory.Item_Category);
+                                  }
+                                }}
+                              />
+                            )}
       {showAddUnitModal && (
         <AddUnitModal
           onClose={() => {

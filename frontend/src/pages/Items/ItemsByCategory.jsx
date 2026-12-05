@@ -203,7 +203,7 @@ const handleRightLoadMore = useCallback(() => {
 
 
   const filteredCategories = categories
-  console.log("filteredCategories", filteredCategories)
+  //console.log("filteredCategories", filteredCategories)
   const totalCategories = categoryResponse?.totalCategories || 0
   const selectedCategory =
     filteredCategories.find((c) => c.Category_Id === selectedCategoryId) || null;
@@ -502,9 +502,12 @@ useEffect(() => {
                   open: true,
                   mode: "edit",
                   data: {
-                    Category_Id: category.Category_Id,
-                    Item_Category: category.Item_Category,
-                  },
+                 ...category,
+                    },
+                  // data: {
+                  //   Category_Id: category.Category_Id,
+                  //   Item_Category: category.Item_Category,
+                  // },
                 });
               }}
               className="relative flex items-center justify-between px-4 py-3 cursor-pointer transition-colors"
