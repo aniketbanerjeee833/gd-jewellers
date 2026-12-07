@@ -84,36 +84,7 @@ const handleLeftLoadMore = useCallback(() => {
     categoriesHasMore,
     categoriesNextCursor,
 ]);
-  // useEffect(() => { setLeftCursor(null); }, [categorySearch]);
 
-  // const handleLeftObserver = useCallback((entries) => {
-  //   if (entries[0].isIntersecting && categoriesHasMore && categoriesNextCursor && !isCategoriesFetching && !isCategoriesLoading) {
-  //     setLeftCursor(categoriesNextCursor);
-  //   }
-  // }, [categoriesHasMore, categoriesNextCursor, isCategoriesFetching, isCategoriesLoading]);
-
-  // useEffect(() => {
-  //   if (leftObserverRef.current) leftObserverRef.current.disconnect();
-  //   leftObserverRef.current = new IntersectionObserver(handleLeftObserver, { threshold: 0.1 });
-  //   if (leftSentinelRef.current) leftObserverRef.current.observe(leftSentinelRef.current);
-  //   return () => leftObserverRef.current?.disconnect();
-  // }, [handleLeftObserver]);
-
-  // const {
-  //   data: itemsResponse,
-  //   isLoading: isItemsLoading,
-  // } = useGetItemsByCategoryQuery(
-  //   {
-  //     categoryId: selectedCategoryId || "all",
-  //     search: itemSearch,
-  //   },
-  //   {
-  //     skip: !selectedCategoryId,
-  //   }
-  // );
-
-  // const items = itemsResponse?.items || [];
-  /* ── RIGHT — items under selected category, cursor infinite scroll ── */
 
   const [rightCursor, setRightCursor] = useState(null);
   //const rightSentinelRef = useRef(null);
@@ -315,7 +286,7 @@ useEffect(() => {
 ]);
   console.log(selectedCategory)
 
-  return (
+    return (
     <>
       {/* ── BREADCRUMB ── */}
 
@@ -328,11 +299,13 @@ useEffect(() => {
     height: "100%",
     minHeight: 0,
     overflow: "hidden",
+    display: "flex",
+    flexDirection: "column",
   }}
 >
         {/* ── PAGE HEADER ── */}
-        <div className="inn-title">
-          <div className="flex flex-row justify-between items-center">
+        <div className="inn-title shrink-0">
+          <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3">
             <div>
               <h4 className="text-2xl font-bold mb-1">Items By Categories</h4>
               <p className="text-gray-500 text-sm">Manage your item categories and stock</p>
@@ -341,7 +314,7 @@ useEffect(() => {
             {/* <button
               type="button"
               onClick={() => setShowAddCategoryModal(true)}
-              className="text-white px-4 py-2 rounded-md text-sm font-medium"
+              className="text-white px-4 py-2 rounded-md text-sm font-medium w-full sm:w-auto shrink-0"
               style={{ backgroundColor: "#4CA1AF", outline: "none", boxShadow: "none" }}
             >
               + Add Category
@@ -365,24 +338,30 @@ useEffect(() => {
         <div
           //  className="flex flex-col lg:flex-row gap-0" 
           //  style={{ flex: 1, borderTop: "1px solid #e2e8f0" }}
-          className="flex flex-col lg:flex-row gap-0 min-h-0 overflow-hidden"
+          className="flex flex-col lg:flex-row gap-0 flex-1 min-h-0 overflow-hidden"
           // style={{
           //   flex: 1,
           //   minHeight: 0,
           //   height: "calc(100vh - 180px)",
           //   borderTop: "1px solid #e2e8f0",
           // }}
-          style={{ height: "100vh", overflow: "hidden" }}
+          style={{
+            flex: "1 1 0%",
+            minHeight: 0,
+            height: 0,
+            overflow: "hidden",
+            borderTop: "1px solid #e2e8f0",
+          }}
         >
 
           {/* ══ LEFT — 30% — category list ══ */}
          <div
-  className="w-full lg:w-[30%] flex flex-col"
+  className="w-full lg:w-[30%] flex flex-col flex-none h-[50vh] lg:h-auto sm:w-[100%]"
   style={{
     borderRight: "1px solid #e2e8f0",
-    height: "100%",
     minHeight: 0,
     minWidth: 0,
+    boxSizing: "border-box",
   }}
 >
   {/* Search */}
@@ -657,7 +636,7 @@ useEffect(() => {
 
           {/* ══ RIGHT — 70% — detail panel ══ */}
           <div
-            className="w-full lg:w-[70%] p-1 flex-none lg:flex-1 h-auto "
+            className="w-full lg:w-[70%] p-1 flex-1 min-h-0 min-w-0 overflow-hidden"
             //style={{ height: "100%", minHeight: 0 }}
             // style={{
             //   maxHeight: "calc(100vh - 180px)",
@@ -665,11 +644,13 @@ useEffect(() => {
             //   minWidth: 0
             // }}
             style={{
-                            minHeight: 0,
-                            display: "flex",
-                            flexDirection: "column",
-                            minWidth: 0,
-                        }}
+              flex: "1 1 0%",
+              minHeight: 0,
+              display: "flex",
+              flexDirection: "column",
+              minWidth: 0,
+              overflow: "hidden",
+            }}
           >
             <div
               className="flex flex-col"
@@ -683,7 +664,7 @@ useEffect(() => {
 
               {/* ── CATEGORY SUMMARY CARD ── */}
               {/* <div className="rounded-xl p-2 mb-2 flex items-center justify-between gap-4"> */}
-              <div className="rounded-xl p-2 mb-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div className="rounded-xl p-2 mb-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-4 shrink-0">
                 {/* LEFT — All Items + item count */}
                 <div className="flex items-center gap-4">
 
@@ -718,7 +699,8 @@ useEffect(() => {
                   <div
                     className="relative flex-shrink-0 w-full sm:w-auto"
                     style={{
-                      width: 220,
+                      width: "100%",
+                      maxWidth: 220,
                       height: 36,
                     }}
                   >

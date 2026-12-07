@@ -7,6 +7,12 @@ import parseItemsExcel from "../utils/parseItemsExcel.js";
 import { sanitizeObject } from "../utils/sanitizeInput.js";
 import itemFormSchema from "../validators/itemSchema.js";
 import PdfPrinter from "pdfmake";
+import fs from "fs/promises";
+import path from "path";
+import { randomUUID } from "crypto";
+import sharp from "sharp";
+
+
 const cleanValue = (value) => {
   if (value === undefined || value === null || value === "" || value === " ") {
     return null; // store as NULL in DB
@@ -94,8 +100,12 @@ const getUsedUnits = async (connection, itemId) => {
       .filter(Boolean)
   );
 };
+
+
 const addItem = async (req, res, next) => {
   let connection;
+  let savedImageAbsolutePath = null;
+  let transactionStarted = false;
 
   try {
     // =========================================================
@@ -104,87 +114,74 @@ const addItem = async (req, res, next) => {
 
     connection = await db.getConnection();
     await connection.beginTransaction();
+    transactionStarted = true;
 
     // =========================================================
-    // 2. SANITIZE + VALIDATE
+    // 2. SANITIZE + VALIDATE FORM DATA
     // =========================================================
 
     const cleanData = sanitizeObject(req.body);
 
-    const validation = itemFormSchema.safeParse(cleanData);
+    const Item_Name = String(cleanData.Item_Name || "").trim();
+    const Item_Category = String(cleanData.Item_Category || "").trim();
+    const Item_HSN = String(cleanData.Item_HSN || "").trim() || null;
+    const Item_Purity = String(cleanData.Item_Purity || "").trim().toUpperCase() || null;
 
-    if (!validation.success) {
+    if (!Item_Name) {
       await connection.rollback();
+      transactionStarted = false;
 
       return res.status(400).json({
         success: false,
-        errors: validation.error.errors,
+        message: "Item name is required.",
+      });
+    }
+
+    if (!Item_Category) {
+      await connection.rollback();
+      transactionStarted = false;
+
+      return res.status(400).json({
+        success: false,
+        message: "Item category is required.",
+      });
+    }
+
+    if (Item_Name.length > 255 || Item_Category.length > 255) {
+      await connection.rollback();
+      transactionStarted = false;
+
+      return res.status(400).json({
+        success: false,
+        message: "Item name or category is too long.",
+      });
+    }
+
+    if (Item_HSN && Item_HSN.length > 255) {
+      await connection.rollback();
+      transactionStarted = false;
+
+      return res.status(400).json({
+        success: false,
+        message: "HSN code is too long.",
+      });
+    }
+
+    if (Item_Purity && Item_Purity.length > 50) {
+      await connection.rollback();
+      transactionStarted = false;
+
+      return res.status(400).json({
+        success: false,
+        message: "Item_Purity must not exceed 50 characters.",
       });
     }
 
     // =========================================================
-    // 3. GET VALIDATED DATA
+    // 3. CHECK DUPLICATE ITEM NAME
     // =========================================================
 
-    const {
-      Item_Name,
-      Item_Type,
-      Item_HSN,
-      Item_Category,
-      Item_Unit,
-
-      Item_Code,
-      MRP,
-      Discount_On_MRP_For_Sale,
-      Sale_Price,
-      Sale_Price_Type,
-      Discount_On_Sale_Price,
-      Discount_Type_On_Sale_Price,
-      Purchase_Price,
-      Purchase_Price_Type,
-      // =======================================================
-      // NEW UNIT SYSTEM
-      // =======================================================
-
-      Primary_Unit,
-      Secondary_Unit,
-      Conversion_Rate,
-
-      // =======================================================
-      // STOCK
-      // =======================================================
-
-      Opening_Quantity,
-      At_Price,
-      As_Of_Date,
-      Min_Stock,
-      Location,
-    } = validation.data;
-
-    // =========================================================
-    // 4. DUPLICATE ITEM CHECK
-    // =========================================================
-    const isService = Item_Type === "Service";
-    if (
-      isService &&
-      (
-        Opening_Quantity ||
-        At_Price ||
-        As_Of_Date ||
-        Min_Stock ||
-        Location
-      )
-    ) {
-      await connection.rollback();
-
-      return res.status(400).json({
-        success: false,
-        message:
-          "Service items cannot have stock details.",
-      });
-    }
-    const normalizedName =
-      Item_Name.trim().toLowerCase();
+    const normalizedName = Item_Name.toLowerCase();
 
     const [existingItems] = await connection.query(
       `
@@ -198,37 +195,16 @@ const addItem = async (req, res, next) => {
 
     if (existingItems.length > 0) {
       await connection.rollback();
+      transactionStarted = false;
 
       return res.status(400).json({
         success: false,
-        message:
-          "Item already exists, please add a new item",
+        message: "Item already exists, please add a new item.",
       });
     }
 
-    if (Item_Code && Item_Code.trim() !== "") {
-      const [existingCode] = await connection.query(
-        `
-        SELECT Item_Id
-        FROM add_item
-        WHERE Item_Code = ?
-        LIMIT 1
-        `,
-        [Item_Code.trim()]
-      );
-
-      if (existingCode.length > 0) {
-        await connection.rollback();
-
-        return res.status(400).json({
-          success: false,
-          message: "Item Code already exists, please use a different code",
-        });
-      }
-    }
-
     // =========================================================
-    // 5. GENERATE ITEM ID
+    // 4. GENERATE ITEM ID
     // =========================================================
 
     const [last] = await connection.query(
@@ -248,360 +224,119 @@ const addItem = async (req, res, next) => {
         10
       );
 
-      const nextNumber =
-        Number.isNaN(lastNumber)
-          ? 1
-          : lastNumber + 1;
+      const nextNumber = Number.isNaN(lastNumber)
+        ? 1
+        : lastNumber + 1;
 
-      itemId =
-        "ITM" +
-        nextNumber
-          .toString()
-          .padStart(3, "0");
+      itemId = "ITM" + nextNumber.toString().padStart(3, "0");
     }
 
     // =========================================================
-    // 6. NORMALIZE UNIT DATA
+    // 5. PROCESS OPTIONAL ITEM IMAGE
     // =========================================================
 
-    /*
-      CASE 1
-      ----------------------------
-      No units selected
+    let itemImage = null;
 
-      Primary_Unit     = NULL
-      Secondary_Unit   = NULL
-      Conversion_Rate  = NULL
+    if (req.file) {
+      const allowedFormats = ["jpeg", "png", "webp"];
 
+      const imageMetadata = await sharp(req.file.buffer).metadata();
 
-      CASE 2
-      ----------------------------
-      Only primary selected
+      if (!allowedFormats.includes(imageMetadata.format)) {
+        await connection.rollback();
+        transactionStarted = false;
 
-      Primary_Unit     = Kg
-      Secondary_Unit   = NULL
-      Conversion_Rate  = NULL
+        return res.status(400).json({
+          success: false,
+          message: "Only JPG, PNG and WebP images are allowed.",
+        });
+      }
 
+      const uploadDirectory = path.join(
+        process.cwd(),
+        "uploads",
+        "items"
+      );
 
-      CASE 3
-      ----------------------------
-      Primary + Secondary
+      await fs.mkdir(uploadDirectory, { recursive: true });
 
-      Primary_Unit     = Kg
-      Secondary_Unit   = Gm
-      Conversion_Rate  = 1000
-    */
+      const imageFileName = `${randomUUID()}.webp`;
 
-    const primaryUnit = Primary_Unit || null;
+      savedImageAbsolutePath = path.join(
+        uploadDirectory,
+        imageFileName
+      );
 
-    const secondaryUnit = Secondary_Unit || null;
-    const itemUnit = Item_Unit ?? primaryUnit ?? "";
-    // const itemUnit = Item_Unit || primaryUnit || null;
+      await sharp(req.file.buffer)
+        .rotate()
+        .resize({
+          width: 1200,
+          height: 1200,
+          fit: "inside",
+          withoutEnlargement: true,
+        })
+        .webp({ quality: 82 })
+        .toFile(savedImageAbsolutePath);
 
-    const conversionRate = secondaryUnit
-      ? Conversion_Rate ?? null
-      : null;
-
-    // =========================================================
-    // 7. INITIAL STOCK
-    // =========================================================
-
-    /*
-      Opening_Quantity is historical setup information.
-
-      Stock_Quantity is LIVE stock.
-
-      Example:
-
-      Opening_Quantity = NULL
-      Stock_Quantity   = 0
-
-      Opening_Quantity = 0
-      Stock_Quantity   = 0
-
-      Opening_Quantity = 10
-      Stock_Quantity   = 10
-
-
-      If item currently has NO unit:
-
-          Opening = 10
-          Stock   = 10
-
-      Later user assigns Primary Unit = Kg:
-
-          Stock becomes conceptually 10 Kg
-
-      Numeric Stock_Quantity does NOT need to change.
-    */
-
-    //const stockQuantity = Opening_Quantity ?? 0;
+      itemImage = `/uploads/items/${imageFileName}`;
+    }
 
     // =========================================================
-    // 8. LEGACY Item_Unit
+    // 6. INSERT ITEM
     // =========================================================
 
-    /*
-      You said Item_Unit must remain in add_item because
-      old items still use it.
-
-      For NEW items we DON'T need to populate it.
-
-      New unit system:
-
-          Primary_Unit
-          Secondary_Unit
-          Conversion_Rate
-
-      Therefore:
-
-          Item_Unit = NULL
-
-      Existing old database rows can still contain their
-      previous Item_Unit values.
-    */
-
-    //const legacyItemUnit = null;
-
-    // =========================================================
-    // 9. INSERT ITEM
-    // =========================================================
-    const openingQuantity = isService
-      ? null
-      : (Opening_Quantity ?? null);
-
-    const atPrice = isService
-      ? null
-      : (At_Price ?? null);
-
-    const asOfDate = isService
-      ? null
-      : (As_Of_Date || null);
-
-    const minStock = isService
-      ? null
-      : (Min_Stock ?? null);
-
-    const location = isService
-      ? null
-      : (Location || null);
-
-    const stockQuantity = isService
-      ? 0
-      : Number(Opening_Quantity ?? 0);
-
-    //   const [result] = await connection.execute(
-    //     `
-    //   INSERT INTO add_item
-    //   (
-    //     Item_Id,
-    //     Item_Name,
-    //     Item_Type,
-    //     Item_HSN,
-    //     Item_Category,
-    //     Item_Unit,
-    //     Primary_Unit,
-    //     Secondary_Unit,
-    //     Conversion_Rate,
-    //     Stock_Quantity,
-    //     Opening_Quantity,
-    //     At_Price,
-    //     As_Of_Date,
-    //     Min_Stock,
-    //     Location,
-    //     created_at,
-    //     updated_at
-    //   )
-    //   VALUES
-    //   (
-    //     ?, ?, ?, ?,
-    //     ?,?,
-    //     ?, ?, ?,
-    //     ?, ?, ?, ?, ?, ?,
-    //     NOW(),
-    //     NOW()
-    //   )
-    // `,
-    //     [
-    //       itemId,
-    //       Item_Name,
-    //       Item_Type || "Product",
-    //       Item_HSN || null,
-    //       Item_Category || "",
-
-    //       // Item_Unit,
-    //       itemUnit,
-
-    //       primaryUnit,
-    //       secondaryUnit,
-    //       conversionRate,
-
-    //       // stockQuantity,
-    //       // Opening_Quantity ?? null,
-    //       // At_Price ?? null,
-    //       // As_Of_Date ?? null,
-    //       // Min_Stock ?? null,
-    //       // Location ?? null,
-    //       stockQuantity,
-    //       openingQuantity,
-    //       atPrice,
-    //       asOfDate,
-    //       minStock,
-    //       location,
-    //     ]
-    //   );
     const [result] = await connection.execute(
       `
-    INSERT INTO add_item
-    (
-        Item_Id,
-        Item_Name,
-        Item_Type,
-        Item_HSN,
-        Item_Category,
-        Item_Unit,
-        Item_Code,
-        MRP,
-        Discount_On_MRP_For_Sale,
-        Sale_Price,
-        Sale_Price_Type,
-        Discount_On_Sale_Price,
-        Discount_Type_On_Sale_Price,
-        Purchase_Price,
-        Purchase_Price_Type,
-        Primary_Unit,
-        Secondary_Unit,
-        Conversion_Rate,
-        Stock_Quantity,
-        Opening_Quantity,
-        At_Price,
-        As_Of_Date,
-        Min_Stock,
-        Location,
-        created_at,
-        updated_at
-    )
-    VALUES
-    (
-        ?, ?, ?, ?,
-        ?, ?,
-        ?, ?, ?, ?, ?, ?, ?, ?, ?,
-        ?, ?, ?,
-        ?, ?, ?, ?, ?, ?,
-        NOW(),
-        NOW()
-    )
-    `,
+        INSERT INTO add_item
+        (
+          Item_Id,
+          Item_Name,
+          Item_Image,
+          Item_Type,
+          Item_HSN,
+          Item_Category,
+          Item_Purity,
+          Item_Unit,
+          Stock_Quantity
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
       [
         itemId,
         Item_Name,
-        Item_Type || "Product",
-        Item_HSN || null,
-        Item_Category || "",
-
-        itemUnit,
-
-        Item_Code || null,
-        //MRP ?? null,
-        normalizeNumber(MRP) || null,
-        normalizeNumber(Discount_On_MRP_For_Sale) || null,
-        Sale_Price ?? null,
-        Sale_Price_Type || "Without_Tax",
-        Discount_On_Sale_Price ?? null,
-        Discount_Type_On_Sale_Price || "Percentage",
-        Purchase_Price ?? null,
-        Purchase_Price_Type || "Without_Tax",
-
-        primaryUnit,
-        secondaryUnit,
-        conversionRate,
-
-        stockQuantity,
-        openingQuantity,
-        atPrice,
-        asOfDate,
-        minStock,
-        location,
+        itemImage,
+        "Product",
+        Item_HSN,
+        Item_Category,
+        Item_Purity,
+        "",
+        0,
       ]
     );
 
+    // =========================================================
+    // 7. SYNC UNIT IDS
+    // =========================================================
+
     await syncUnitIdsForItem(connection, itemId);
-    // =========================================================
-    // 10. SAVE UNIT CONVERSION
-    // =========================================================
-
-
-
-
-    if (
-      primaryUnit &&
-      secondaryUnit &&
-      conversionRate !== null &&
-      Number(conversionRate) > 0
-    ) {
-      await connection.execute(
-        `
-      INSERT IGNORE INTO item_unit_conversions
-      (
-        
-        Primary_Unit,
-        Secondary_Unit,
-        Conversion_Rate
-      )
-      VALUES ( ?, ?, ?)
-    `,
-        [
-
-          primaryUnit,
-          secondaryUnit,
-          conversionRate,
-        ]
-      );
-    }
-    // =========================================================
-    // 11. OPENING STOCK LEDGER ENTRY
-    // =========================================================
-
-    if (stockQuantity > 0) {
-      await recordItemLedger({
-        connection,
-
-        itemId,
-        txnType: "Opening_Stock",
-
-        // Same source id used to identify this opening stock entry
-        referenceId: result.insertId,
-
-        billId: itemId,
-        billNumber: null,
-        partyName: null,
-
-        // User-entered opening quantity
-        quantity: Number(stockQuantity),
-
-        // Opening stock is always stored in the primary unit
-        // (or null if no unit is configured)
-        selectedUnit: primaryUnit || null,
-
-        // No conversion needed for opening stock
-        baseQty: Number(stockQuantity),
-
-        rate: At_Price ?? null,
-
-        txnDate: As_Of_Date || new Date().toISOString().slice(0, 10),
-      });
-    }
 
     // =========================================================
-    // 12. COMMIT
+    // 8. OPENING STOCK LEDGER
+    // =========================================================
+
+    // New items start with zero stock.
+    // Opening stock can be added through the stock management
+    // functionality separately.
+
+    // =========================================================
+    // 9. COMMIT TRANSACTION
     // =========================================================
 
     await connection.commit();
-
-
+    transactionStarted = false;
 
     // =========================================================
-    // 13. RESPONSE
+    // 10. RESPONSE
     // =========================================================
 
     return res.status(201).json({
@@ -614,52 +349,39 @@ const addItem = async (req, res, next) => {
       item: {
         Item_Id: itemId,
         Item_Name,
-        Item_HSN: Item_HSN || null,
+        Item_Image: itemImage,
+        Item_HSN,
         Item_Category,
-
-        // New units
-        Primary_Unit: primaryUnit,
-        Secondary_Unit: secondaryUnit,
-        Conversion_Rate: conversionRate,
-
-        // Stock
-        Stock_Quantity: stockQuantity,
-        Opening_Quantity:
-          Opening_Quantity ?? null,
-
-        At_Price:
-          At_Price ?? null,
-
-        As_Of_Date:
-          As_Of_Date || null,
-
-        Min_Stock:
-          Min_Stock ?? null,
-
-        Location:
-          Location || null,
+        Item_Purity,
+        Item_Type: "Product",
+        Stock_Quantity: 0,
       },
     });
 
   } catch (err) {
     // =========================================================
-    // 12. ROLLBACK
+    // 11. ROLLBACK + REMOVE ORPHAN IMAGE
     // =========================================================
 
-    if (connection) {
+    if (connection && transactionStarted) {
       await connection.rollback();
     }
 
-    console.error(
-      "❌ Error adding item:",
-      err
-    );
+    if (savedImageAbsolutePath) {
+      try {
+        await fs.unlink(savedImageAbsolutePath);
+      } catch (fileError) {
+        console.error("Error removing uploaded item image:", fileError);
+      }
+    }
+
+    console.error("Error adding item:", err);
 
     next(err);
 
   } finally {
     // =========================================================
-    // 13. RELEASE CONNECTION
+    // 12. RELEASE CONNECTION
     // =========================================================
 
     if (connection) {
@@ -667,6 +389,8 @@ const addItem = async (req, res, next) => {
     }
   }
 };
+
+
 const MAX_IMPORT_ROWS = 5000;
 
 // local date (IST safe) — never toISOString() for dates
@@ -835,21 +559,6 @@ const importItemsExcel = async (req, res, next) => {
 `);
 
     // =========================================================
-    // 6. LOAD UNITS
-    // =========================================================
-
-    // const [unitRows] = await connection.query(
-    //   `SELECT Unit_Shorthand FROM units`
-    // );
-
-    // const unitMap = new Map(
-    //   unitRows.map((u) => [
-    //     String(u.Unit_Shorthand).trim().toLowerCase(),
-    //     u.Unit_Shorthand,
-    //   ])
-    // );
-
-    // =========================================================
     // 7. PER-ROW VALIDATION
     // =========================================================
 
@@ -860,14 +569,14 @@ const importItemsExcel = async (req, res, next) => {
       const errors = [];
       const fieldErrors = {};
       const addFieldError = (field, message) => {
-  errors.push(message);
+        errors.push(message);
 
-  if (!fieldErrors[field]) {
-    fieldErrors[field] = [];
-  }
+        if (!fieldErrors[field]) {
+          fieldErrors[field] = [];
+        }
 
-  fieldErrors[field].push(message);
-};
+        fieldErrors[field].push(message);
+      };
 
       // -------------------------------------------------------
       // Clone raw object
@@ -876,118 +585,79 @@ const importItemsExcel = async (req, res, next) => {
       const rest = {
         ...raw,
       };
-      // -------------------------------------------------------
-// Resolve units
-// -------------------------------------------------------
-// -------------------------------------------------------
-// Resolve units
-// Keep original Excel value for UI
-// -------------------------------------------------------
 
-let primaryUnit = null;
-let secondaryUnit = null;
+      let primaryUnit = null;
+      let secondaryUnit = null;
 
 
 
 
-if (rest.Primary_Unit) {
-  primaryUnit = findUnit(
-    rest.Primary_Unit,
-    units
-  );
-}
+      if (rest.Primary_Unit) {
+        primaryUnit = findUnit(
+          rest.Primary_Unit,
+          units
+        );
+      }
 
-if (rest.Secondary_Unit) {
-  secondaryUnit = findUnit(
-    rest.Secondary_Unit,
-    units
-  );
-}
+      if (rest.Secondary_Unit) {
+        secondaryUnit = findUnit(
+          rest.Secondary_Unit,
+          units
+        );
+      }
+
+
       // -------------------------------------------------------
       // Discount type
       // -------------------------------------------------------
 
-      
-//       const dt = normalizeDiscountType(
-//   rest.Discount_Type_On_Sale_Price
-// );
+      const rawDiscountType = String(
+        rest.Discount_Type_On_Sale_Price ?? ""
+      ).trim();
 
-// if (
-//   rest.Discount_Type_On_Sale_Price !== undefined &&
-//   rest.Discount_Type_On_Sale_Price !== "" &&
-//   dt === null
-// ) {
-//   addFieldError(
-//     "Discount_Type_On_Sale_Price",
-//     'Discount Type: use "Discount %" or "Discount Amount"'
-//   );
-// }
+      let dt = normalizeDiscountType(rawDiscountType);
 
-// // Discount % cannot be greater than 100
-// if (
-//   dt === "Percentage" &&
-//   rest.Discount_On_Sale_Price !== undefined &&
-//   rest.Discount_On_Sale_Price !== "" &&
-//   Number(rest.Discount_On_Sale_Price) > 100
-// ) {
-//   addFieldError(
-//     "Discount_On_Sale_Price",
-//     "Discount percentage cannot be greater than 100"
-//   );
-// }
+      // Invalid / empty Discount Type
+      // → silently treat it as Amount
+      if (dt !== "Percentage" && dt !== "Amount") {
+        dt = "Amount";
+      }
 
-//       rest.Discount_Type_On_Sale_Price = dt || "";
-// -------------------------------------------------------
-// Discount type
-// -------------------------------------------------------
-
-const rawDiscountType = String(
-  rest.Discount_Type_On_Sale_Price ?? ""
-).trim();
-
-let dt = normalizeDiscountType(rawDiscountType);
-
-// Invalid / empty Discount Type
-// → silently treat it as Amount
-if (dt !== "Percentage" && dt !== "Amount") {
-  dt = "Amount";
-}
-
-// Keep the normalized value so it is sent to the UI
-rest.Discount_Type_On_Sale_Price = dt;
+      // Keep the normalized value so it is sent to the UI
+      rest.Discount_Type_On_Sale_Price = dt;
 
 
-// -------------------------------------------------------
-// Discount validation
-// -------------------------------------------------------
+      // -------------------------------------------------------
+      // Discount validation
+      // -------------------------------------------------------
 
-const discountValue = Number(
-  rest.Discount_On_Sale_Price
-);
-
-if (
-  rest.Discount_On_Sale_Price !== undefined &&
-  rest.Discount_On_Sale_Price !== "" &&
-  !Number.isNaN(discountValue)
-) {
-  // Percentage must be 0–100
-  if (dt === "Percentage") {
-    if (discountValue < 0) {
-      addFieldError(
-        "Discount_On_Sale_Price",
-        "Discount percentage cannot be negative"
+      const discountValue = Number(
+        rest.Discount_On_Sale_Price
       );
-    } else if (discountValue > 100) {
-      addFieldError(
-        "Discount_On_Sale_Price",
-        "Discount percentage cannot be greater than 100"
-      );
-    }
-  }
 
-  // Amount remains Amount
-  // No Discount Type error
-}
+      if (
+        rest.Discount_On_Sale_Price !== undefined &&
+        rest.Discount_On_Sale_Price !== "" &&
+        !Number.isNaN(discountValue)
+      ) {
+        // Percentage must be 0–100
+        if (dt === "Percentage") {
+          if (discountValue < 0) {
+            addFieldError(
+              "Discount_On_Sale_Price",
+              "Discount percentage cannot be negative"
+            );
+          } else if (discountValue > 100) {
+            addFieldError(
+              "Discount_On_Sale_Price",
+              "Discount percentage cannot be greater than 100"
+            );
+          }
+        }
+
+        // Amount remains Amount
+        // No Discount Type error
+      }
       // -------------------------------------------------------
       // Sanitize input
       // -------------------------------------------------------
@@ -1000,70 +670,58 @@ if (
           })
         ).filter(([, value]) => value !== null && value !== "")
       );
-console.log("IMPORT INPUT:", JSON.stringify(input, null, 2));
+      console.log("IMPORT INPUT:", JSON.stringify(input, null, 2));
 
-console.log(
-  "CATEGORY:",
-  itemFormSchema.shape.Item_Category.safeParse(undefined)
-);
+      console.log(
+        "CATEGORY:",
+        itemFormSchema.shape.Item_Category.safeParse(undefined)
+      );
 
-console.log(
-  "FULL:",
-  itemFormSchema.safeParse({
-    Item_Name: "TEST ITEM",
-    Item_Type: "Product",
-  })
-);
+      console.log(
+        "FULL:",
+        itemFormSchema.safeParse({
+          Item_Name: "TEST ITEM",
+          Item_Type: "Product",
+        })
+      );
       // -------------------------------------------------------
       // Zod validation
       // -------------------------------------------------------
 
       const parsed = itemFormSchema.safeParse(input);
 
-      // if (!parsed.success) {
-      //   parsed.error.errors.forEach((error) => {
-      //     errors.push(
-      //       `${error.path.join(".") || "Row"}: ${error.message}`
-      //     );
-      //   });
-      // }
       if (!parsed.success) {
-  parsed.error.issues.forEach((error) => {
-    const field = error.path[0] || "Row";
-    const message = `${error.path.join(".") || "Row"}: ${error.message}`;
+        parsed.error.issues.forEach((error) => {
+          const field = error.path[0] || "Row";
+          const message = `${error.path.join(".") || "Row"}: ${error.message}`;
 
-    addFieldError(field, message);
-  });
-}
+          addFieldError(field, message);
+        });
+      }
 
-      // const data = parsed.success
-      //   ? {
-      //       ...parsed.data,
-      //     }
-      //   : null;
-  const data = parsed.success
-  ? {
-      ...parsed.data,
+      const data = parsed.success
+        ? {
+          ...parsed.data,
 
-      // Database stores Unit_Shorthand
-      Primary_Unit: primaryUnit
-        ? primaryUnit.Unit_Shorthand
-        : null,
+          // Database stores Unit_Shorthand
+          Primary_Unit: primaryUnit
+            ? primaryUnit.Unit_Shorthand
+            : null,
 
-      Secondary_Unit: secondaryUnit
-        ? secondaryUnit.Unit_Shorthand
-        : null,
-    }
-  : null;
+          Secondary_Unit: secondaryUnit
+            ? secondaryUnit.Unit_Shorthand
+            : null,
+        }
+        : null;
 
-     
+
 
       return {
         rowNo,
         input,
         data,
         errors: [...new Set(errors)],
-          fieldErrors
+        fieldErrors
       };
     });
 
@@ -1091,30 +749,21 @@ console.log(
       // Duplicate item name
       // -------------------------------------------------------
 
-      // if (name) {
-      //   if (seenNames.has(name)) {
-      //     row.errors.push(
-      //       `Duplicate item name (also in row ${seenNames.get(name)})`
-      //     );
-      //   } else {
-      //     seenNames.set(name, row.rowNo);
-      //   }
-      // }
       if (name) {
-  if (seenNames.has(name)) {
-    const message = `Duplicate item name (also in row ${seenNames.get(name)})`;
+        if (seenNames.has(name)) {
+          const message = `Duplicate item name (also in row ${seenNames.get(name)})`;
 
-    row.errors.push(message);
+          row.errors.push(message);
 
-    if (!row.fieldErrors.Item_Name) {
-      row.fieldErrors.Item_Name = [];
-    }
+          if (!row.fieldErrors.Item_Name) {
+            row.fieldErrors.Item_Name = [];
+          }
 
-    row.fieldErrors.Item_Name.push(message);
-  } else {
-    seenNames.set(name, row.rowNo);
-  }
-}
+          row.fieldErrors.Item_Name.push(message);
+        } else {
+          seenNames.set(name, row.rowNo);
+        }
+      }
 
       // -------------------------------------------------------
       // Duplicate item code
@@ -1202,37 +851,30 @@ console.log(
         .trim()
         .toLowerCase();
 
-      // if (name && dbNames.has(name)) {
-      //   row.errors.push("Item already exists");
-      // }
-
-      // if (code && dbCodes.has(code)) {
-      //   row.errors.push("Item Code already exists");
-      // }
       if (name && dbNames.has(name)) {
-  row.errors.push("Item already exists");
+        row.errors.push("Item already exists");
 
-  if (!row.fieldErrors.Item_Name) {
-    row.fieldErrors.Item_Name = [];
-  }
+        if (!row.fieldErrors.Item_Name) {
+          row.fieldErrors.Item_Name = [];
+        }
 
-  row.fieldErrors.Item_Name.push("Item already exists");
-}
+        row.fieldErrors.Item_Name.push("Item already exists");
+      }
 
-if (code && dbCodes.has(code)) {
-  row.errors.push("Item Code already exists");
+      if (code && dbCodes.has(code)) {
+        row.errors.push("Item Code already exists");
 
-  if (!row.fieldErrors.Item_Code) {
-    row.fieldErrors.Item_Code = [];
-  }
+        if (!row.fieldErrors.Item_Code) {
+          row.fieldErrors.Item_Code = [];
+        }
 
-  row.fieldErrors.Item_Code.push("Item Code already exists");
-}
+        row.fieldErrors.Item_Code.push("Item Code already exists");
+      }
 
       row.errors = [...new Set(row.errors)];
       Object.keys(row.fieldErrors).forEach((field) => {
-  row.fieldErrors[field] = [...new Set(row.fieldErrors[field])];
-});
+        row.fieldErrors[field] = [...new Set(row.fieldErrors[field])];
+      });
     });
 
     // =========================================================
@@ -1306,21 +948,21 @@ if (code && dbCodes.has(code)) {
 
     inTransaction = true;
     const getOrCreateUnit = async (unitValue) => {
-  if (!unitValue || String(unitValue).trim() === "") {
-    return null;
-  }
+      if (!unitValue || String(unitValue).trim() === "") {
+        return null;
+      }
 
-  const input = String(unitValue).trim();
+      const input = String(unitValue).trim();
 
-  const normalized = normalizeUnit(input);
+      const normalized = normalizeUnit(input);
 
-  // Convert alias to canonical shorthand
-  const canonicalShorthand =
-    UNIT_ALIASES[normalized] || normalized;
+      // Convert alias to canonical shorthand
+      const canonicalShorthand =
+        UNIT_ALIASES[normalized] || normalized;
 
-  // Check if unit already exists
-  const [existing] = await connection.query(
-    `
+      // Check if unit already exists
+      const [existing] = await connection.query(
+        `
     SELECT
       Unit_Name,
       Unit_Shorthand
@@ -1332,20 +974,20 @@ if (code && dbCodes.has(code)) {
       )
     LIMIT 1
     `,
-    [
-      canonicalShorthand,
-      canonicalShorthand,
-    ]
-  );
+        [
+          canonicalShorthand,
+          canonicalShorthand,
+        ]
+      );
 
-  // Existing unit → use it
-  if (existing.length > 0) {
-    return existing[0].Unit_Shorthand;
-  }
+      // Existing unit → use it
+      if (existing.length > 0) {
+        return existing[0].Unit_Shorthand;
+      }
 
-  // Unit does not exist → create it
-  await connection.execute(
-    `
+      // Unit does not exist → create it
+      await connection.execute(
+        `
     INSERT INTO units
     (
       Unit_Name,
@@ -1354,14 +996,14 @@ if (code && dbCodes.has(code)) {
     )
     VALUES (?, ?, 1)
     `,
-    [
-      input,
-      canonicalShorthand,
-    ]
-  );
+        [
+          input,
+          canonicalShorthand,
+        ]
+      );
 
-  return canonicalShorthand;
-};
+      return canonicalShorthand;
+    };
 
     // =========================================================
     // 14. GET NEXT ITEM ID
@@ -1420,32 +1062,19 @@ if (code && dbCodes.has(code)) {
         // Units
         // -----------------------------------------------------
 
-        // const primaryUnit =
-        //   d.Primary_Unit || null;
-
-        // const secondaryUnit =
-        //   d.Secondary_Unit || null;
-
-        // const itemUnit =
-        //   primaryUnit ?? "";
-
-        // const conversionRate =
-        //   secondaryUnit
-        //     ? d.Conversion_Rate ?? null
-        //     : null;
         const primaryUnit = await getOrCreateUnit(
-  d.Primary_Unit
-);
+          d.Primary_Unit
+        );
 
-const secondaryUnit = await getOrCreateUnit(
-  d.Secondary_Unit
-);
+        const secondaryUnit = await getOrCreateUnit(
+          d.Secondary_Unit
+        );
 
-const itemUnit = primaryUnit ?? "";
+        const itemUnit = primaryUnit ?? "";
 
-const conversionRate = secondaryUnit
-  ? d.Conversion_Rate ?? null
-  : null;
+        const conversionRate = secondaryUnit
+          ? d.Conversion_Rate ?? null
+          : null;
 
         // -----------------------------------------------------
         // Opening stock
@@ -1572,7 +1201,7 @@ const conversionRate = secondaryUnit
               d.Discount_On_Sale_Price ?? null,
 
               d.Discount_Type_On_Sale_Price ||
-                "Percentage",
+              "Percentage",
 
               d.Purchase_Price ?? null,
 
@@ -1721,9 +1350,8 @@ const conversionRate = secondaryUnit
 
       skipped: failed.length,
 
-      message: `${imported} item${
-        imported === 1 ? "" : "s"
-      } imported`,
+      message: `${imported} item${imported === 1 ? "" : "s"
+        } imported`,
 
       errors: errorList,
     });
@@ -1762,6 +1390,7 @@ const conversionRate = secondaryUnit
     }
   }
 };
+
 const validateImportItemRow = async (req, res, next) => {
   let connection;
 
@@ -1864,7 +1493,7 @@ const validateImportItemRow = async (req, res, next) => {
       }
     }
 
-   
+
 
     // =========================================================
     // 5. SECONDARY UNIT → CONVERSION RATE REQUIRED
@@ -1913,7 +1542,7 @@ const validateImportItemRow = async (req, res, next) => {
       Primary_Unit &&
       Secondary_Unit &&
       String(Primary_Unit).trim().toLowerCase() ===
-        String(Secondary_Unit).trim().toLowerCase()
+      String(Secondary_Unit).trim().toLowerCase()
     ) {
       addFieldError(
         "Secondary_Unit",
@@ -1945,6 +1574,7 @@ const validateImportItemRow = async (req, res, next) => {
     }
   }
 };
+
 const importItemRows = async (req, res, next) => {
   let connection;
   let inTransaction = false;
@@ -2145,7 +1775,7 @@ const importItemRows = async (req, res, next) => {
         d.Primary_Unit &&
         d.Secondary_Unit &&
         normalizeUnit(d.Primary_Unit) ===
-          normalizeUnit(d.Secondary_Unit)
+        normalizeUnit(d.Secondary_Unit)
       ) {
         addFieldError(
           row,
@@ -2693,7 +2323,7 @@ const importItemRows = async (req, res, next) => {
               d.Discount_On_Sale_Price ?? null,
 
               d.Discount_Type_On_Sale_Price ||
-                "Percentage",
+              "Percentage",
 
               d.Purchase_Price ?? null,
 
@@ -2854,10 +2484,9 @@ const importItemRows = async (req, res, next) => {
       skipped: 0,
 
       message:
-        `${imported} item${
-          imported === 1
-            ? ""
-            : "s"
+        `${imported} item${imported === 1
+          ? ""
+          : "s"
         } imported`,
 
       errors: [],
@@ -2898,7 +2527,7 @@ const importItemRows = async (req, res, next) => {
             rowNo: err.importRowNo,
             messages: [
               err.message ||
-                "Unexpected import error.",
+              "Unexpected import error.",
             ],
           },
         ],
@@ -2990,19 +2619,7 @@ const addItemConversion = async (req, res, next) => {
         Conversion_Rate,
       ]
     );
-    // const [conversions] = await connection.query(
-    //   `
-    //   SELECT
-    //     id,
-    //     Primary_Unit,
-    //     Secondary_Unit,
-    //     Conversion_Rate
-    //   FROM item_unit_conversions
-    //   WHERE Item_Id = ?
-    //   ORDER BY id DESC
-    //   `,
-    //   [Item_Id]
-    // );
+
     const [conversions] = await connection.query(
       `
   SELECT
@@ -3034,21 +2651,6 @@ const getItemConversions = async (req, res, next) => {
   try {
     connection = await db.getConnection();
 
-    //const { Item_Id } = req.params;
-
-    // const [conversions] = await connection.query(
-    //   `
-    //   SELECT
-    //     id,
-    //     Primary_Unit,
-    //     Secondary_Unit,
-    //     Conversion_Rate
-    //   FROM item_unit_conversions
-
-    //   ORDER BY id DESC
-    //   `,
-
-    // );
     const [conversions] = await connection.query(
       `
   SELECT DISTINCT
@@ -3073,12 +2675,17 @@ const getItemConversions = async (req, res, next) => {
   }
 };
 
+
 const editItem = async (req, res, next) => {
   let connection;
+  let savedImageAbsolutePath = null;
+  let oldImageToDelete = null;
+  let transactionStarted = false;
 
   try {
     connection = await db.getConnection();
     await connection.beginTransaction();
+    transactionStarted = true;
 
     // =========================================================
     // 1. GET ITEM ID
@@ -3088,6 +2695,7 @@ const editItem = async (req, res, next) => {
 
     if (!Item_Id) {
       await connection.rollback();
+      transactionStarted = false;
 
       return res.status(400).json({
         success: false,
@@ -3096,65 +2704,13 @@ const editItem = async (req, res, next) => {
     }
 
     // =========================================================
-    // 2. SANITIZE + VALIDATE
+    // 2. SANITIZE REQUEST DATA
     // =========================================================
 
     const cleanData = sanitizeObject(req.body);
 
-    const validation = itemFormSchema.safeParse(cleanData);
-
-    if (!validation.success) {
-      await connection.rollback();
-
-      return res.status(400).json({
-        success: false,
-        errors: validation.error.errors,
-      });
-    }
-
     // =========================================================
-    // 3. GET VALIDATED DATA
-    // =========================================================
-
-    const {
-      Item_Name,
-      Item_Type,
-      Item_HSN,
-      Item_Unit, // legacy
-      Item_Category,
-
-      // NEW FIELDS
-      Item_Code,
-
-      // PRICING
-      MRP,
-      Discount_On_MRP_For_Sale,
-      Sale_Price,
-      Sale_Price_Type,
-      Discount_On_Sale_Price,
-      Discount_Type_On_Sale_Price,
-      Purchase_Price,
-      Purchase_Price_Type,
-
-      // NEW UNIT SYSTEM
-      Primary_Unit,
-      Secondary_Unit,
-      Conversion_Rate,
-
-      // STOCK
-      Opening_Quantity,
-      At_Price,
-      As_Of_Date,
-      Min_Stock,
-      Location,
-    } = validation.data;
-    console.log("EDIT ITEM VALIDATED DATA:", {
-      Item_Id,
-      MRP,
-      Discount_On_MRP_For_Sale,
-    });
-    // =========================================================
-    // 4. GET EXISTING ITEM
+    // 3. GET EXISTING ITEM
     // =========================================================
 
     const [[existingItem]] = await connection.query(
@@ -3163,6 +2719,8 @@ const editItem = async (req, res, next) => {
         id,
         Item_Id,
         Item_Name,
+        Item_Image,
+        Item_Purity,
         Item_Type,
         Item_Code,
 
@@ -3193,12 +2751,14 @@ const editItem = async (req, res, next) => {
       FROM add_item
       WHERE Item_Id = ?
       LIMIT 1
+      FOR UPDATE
       `,
       [Item_Id]
     );
 
     if (!existingItem) {
       await connection.rollback();
+      transactionStarted = false;
 
       return res.status(404).json({
         success: false,
@@ -3207,10 +2767,178 @@ const editItem = async (req, res, next) => {
     }
 
     // =========================================================
-    // 5. DUPLICATE ITEM NAME CHECK
+    // 4. MERGE EXISTING DATA WITH REQUEST DATA
     // =========================================================
 
-    const normalizedName = Item_Name.trim().toLowerCase();
+    /*
+      The new Edit Item form sends only:
+
+      Item_Name
+      Item_Image
+      Item_HSN
+      Item_Category
+      Item_Purity
+
+      Your existing controller also needs the legacy fields
+      for pricing, units and stock-related operations.
+
+      Therefore, preserve the existing database values whenever
+      those legacy fields are not submitted by the frontend.
+    */
+
+    const validationData = {
+      Item_Name: existingItem.Item_Name,
+      Item_Type: existingItem.Item_Type,
+      Item_HSN: existingItem.Item_HSN,
+      Item_Unit: existingItem.Item_Unit,
+      Item_Category: existingItem.Item_Category,
+      Item_Code: existingItem.Item_Code,
+
+      MRP: existingItem.MRP,
+      Discount_On_MRP_For_Sale:
+        existingItem.Discount_On_MRP_For_Sale,
+
+      Sale_Price: existingItem.Sale_Price,
+      Sale_Price_Type: existingItem.Sale_Price_Type,
+      Discount_On_Sale_Price:
+        existingItem.Discount_On_Sale_Price,
+      Discount_Type_On_Sale_Price:
+        existingItem.Discount_Type_On_Sale_Price,
+
+      Purchase_Price: existingItem.Purchase_Price,
+      Purchase_Price_Type: existingItem.Purchase_Price_Type,
+
+      Primary_Unit: existingItem.Primary_Unit,
+      Secondary_Unit: existingItem.Secondary_Unit,
+      Conversion_Rate: existingItem.Conversion_Rate,
+
+      Opening_Quantity: existingItem.Opening_Quantity,
+      At_Price: existingItem.At_Price,
+      As_Of_Date: existingItem.As_Of_Date,
+      Min_Stock: existingItem.Min_Stock,
+      Location: existingItem.Location,
+
+      ...cleanData,
+    };
+
+    // =========================================================
+    // 5. VALIDATE DATA USING EXISTING SCHEMA
+    // =========================================================
+
+    const validation = itemFormSchema.safeParse(validationData);
+
+    if (!validation.success) {
+      await connection.rollback();
+      transactionStarted = false;
+
+      return res.status(400).json({
+        success: false,
+        errors: validation.error.errors,
+      });
+    }
+
+    // =========================================================
+    // 6. GET VALIDATED DATA
+    // =========================================================
+
+    const {
+      Item_Name,
+      Item_Type,
+      Item_HSN,
+      Item_Unit,
+      Item_Category,
+      Item_Code,
+
+      // PRICING
+      MRP,
+      Discount_On_MRP_For_Sale,
+      Sale_Price,
+      Sale_Price_Type,
+      Discount_On_Sale_Price,
+      Discount_Type_On_Sale_Price,
+      Purchase_Price,
+      Purchase_Price_Type,
+
+      // UNIT SYSTEM
+      Primary_Unit,
+      Secondary_Unit,
+      Conversion_Rate,
+
+      // STOCK
+      Opening_Quantity,
+      At_Price,
+      As_Of_Date,
+      Min_Stock,
+      Location,
+    } = validation.data;
+
+    // =========================================================
+    // 7. VALIDATE NEW FIELDS
+    // =========================================================
+
+    const cleanItemName = String(Item_Name || "").trim();
+    const cleanCategory = String(Item_Category || "").trim();
+    const cleanHSN = String(Item_HSN || "").trim() || null;
+    const cleanPurity =
+      String(cleanData.Item_Purity ?? existingItem.Item_Purity ?? "")
+        .trim()
+        .toUpperCase() || null;
+
+    if (!cleanItemName) {
+      await connection.rollback();
+      transactionStarted = false;
+
+      return res.status(400).json({
+        success: false,
+        message: "Item name is required.",
+      });
+    }
+
+    if (!cleanCategory) {
+      await connection.rollback();
+      transactionStarted = false;
+
+      return res.status(400).json({
+        success: false,
+        message: "Item category is required.",
+      });
+    }
+
+    if (cleanHSN && cleanHSN.length > 255) {
+      await connection.rollback();
+      transactionStarted = false;
+
+      return res.status(400).json({
+        success: false,
+        message: "HSN Code cannot exceed 255 characters.",
+      });
+    }
+
+    if (cleanPurity && cleanPurity.length > 50) {
+      await connection.rollback();
+      transactionStarted = false;
+
+      return res.status(400).json({
+        success: false,
+        message: "Item_Purity cannot exceed 50 characters.",
+      });
+    }
+
+    console.log("EDIT ITEM VALIDATED DATA:", {
+      Item_Id,
+      Item_Name: cleanItemName,
+      Item_HSN: cleanHSN,
+      Item_Category: cleanCategory,
+      Item_Purity: cleanPurity,
+      MRP,
+      Discount_On_MRP_For_Sale,
+    });
+
+    // =========================================================
+    // 8. DUPLICATE ITEM NAME CHECK
+    // =========================================================
+
+    const normalizedName = cleanItemName.toLowerCase();
 
     const [duplicate] = await connection.query(
       `
@@ -3225,6 +2953,7 @@ const editItem = async (req, res, next) => {
 
     if (duplicate.length > 0) {
       await connection.rollback();
+      transactionStarted = false;
 
       return res.status(400).json({
         success: false,
@@ -3233,7 +2962,7 @@ const editItem = async (req, res, next) => {
     }
 
     // =========================================================
-    // 6. DUPLICATE ITEM CODE CHECK
+    // 9. DUPLICATE ITEM CODE CHECK
     // =========================================================
 
     if (Item_Code && Item_Code.trim() !== "") {
@@ -3250,6 +2979,7 @@ const editItem = async (req, res, next) => {
 
       if (duplicateCode.length > 0) {
         await connection.rollback();
+        transactionStarted = false;
 
         return res.status(400).json({
           success: false,
@@ -3260,7 +2990,7 @@ const editItem = async (req, res, next) => {
     }
 
     // =========================================================
-    // 7. SERVICE STOCK VALIDATION
+    // 10. SERVICE STOCK VALIDATION
     // =========================================================
 
     const isService = Item_Type === "Service";
@@ -3276,6 +3006,7 @@ const editItem = async (req, res, next) => {
       )
     ) {
       await connection.rollback();
+      transactionStarted = false;
 
       return res.status(400).json({
         success: false,
@@ -3284,7 +3015,7 @@ const editItem = async (req, res, next) => {
     }
 
     // =========================================================
-    // 8. NORMALIZE UNITS
+    // 11. NORMALIZE UNITS
     // =========================================================
 
     const oldPrimary = existingItem.Primary_Unit || null;
@@ -3307,7 +3038,7 @@ const editItem = async (req, res, next) => {
       : null;
 
     // =========================================================
-    // 9. CHECK USED UNITS
+    // 12. CHECK USED UNITS
     // =========================================================
 
     const usedUnits = await getUsedUnits(
@@ -3324,7 +3055,7 @@ const editItem = async (req, res, next) => {
       usedUnits.has(oldSecondary);
 
     // =========================================================
-    // 10. PRIMARY UNIT LOCK
+    // 13. PRIMARY UNIT LOCK
     // =========================================================
 
     if (
@@ -3332,6 +3063,7 @@ const editItem = async (req, res, next) => {
       oldPrimary !== newPrimary
     ) {
       await connection.rollback();
+      transactionStarted = false;
 
       return res.status(400).json({
         success: false,
@@ -3341,7 +3073,7 @@ const editItem = async (req, res, next) => {
     }
 
     // =========================================================
-    // 11. SECONDARY UNIT LOCK
+    // 14. SECONDARY UNIT LOCK
     // =========================================================
 
     if (
@@ -3352,6 +3084,7 @@ const editItem = async (req, res, next) => {
       )
     ) {
       await connection.rollback();
+      transactionStarted = false;
 
       return res.status(400).json({
         success: false,
@@ -3361,7 +3094,7 @@ const editItem = async (req, res, next) => {
     }
 
     // =========================================================
-    // 12. SERVICE STOCK VALUES
+    // 15. SERVICE STOCK VALUES
     // =========================================================
 
     const openingQuantity = isService
@@ -3385,7 +3118,74 @@ const editItem = async (req, res, next) => {
       : (Location || null);
 
     // =========================================================
-    // 13. UPDATE ITEM
+    // 16. HANDLE ITEM IMAGE
+    // =========================================================
+
+    let itemImage = existingItem.Item_Image || null;
+
+    const removeImage =
+      cleanData.Remove_Item_Image === true ||
+      cleanData.Remove_Item_Image === "true";
+
+    if (req.file) {
+      // A new image has been uploaded.
+      const imageMetadata = await sharp(req.file.buffer).metadata();
+
+      const allowedFormats = ["jpeg", "png", "webp"];
+
+      if (!allowedFormats.includes(imageMetadata.format)) {
+        await connection.rollback();
+        transactionStarted = false;
+
+        return res.status(400).json({
+          success: false,
+          message: "Only JPG, PNG and WebP images are allowed.",
+        });
+      }
+
+      const uploadDirectory = path.join(
+        process.cwd(),
+        "uploads",
+        "items"
+      );
+
+      await fs.mkdir(uploadDirectory, {
+        recursive: true,
+      });
+
+      const imageFileName = `${randomUUID()}.webp`;
+
+      savedImageAbsolutePath = path.join(
+        uploadDirectory,
+        imageFileName
+      );
+
+      await sharp(req.file.buffer)
+        .rotate()
+        .resize({
+          width: 1200,
+          height: 1200,
+          fit: "inside",
+          withoutEnlargement: true,
+        })
+        .webp({
+          quality: 82,
+        })
+        .toFile(savedImageAbsolutePath);
+
+      itemImage = `/uploads/items/${imageFileName}`;
+
+      // Delete the previous image only after DB commit.
+      oldImageToDelete = existingItem.Item_Image || null;
+    } else if (removeImage) {
+      // User explicitly requested image removal.
+      itemImage = null;
+
+      oldImageToDelete = existingItem.Item_Image || null;
+    }
+
+    // =========================================================
+    // 17. UPDATE ITEM
     // =========================================================
 
     const [result] = await connection.execute(
@@ -3393,6 +3193,9 @@ const editItem = async (req, res, next) => {
       UPDATE add_item
       SET
         Item_Name = ?,
+        Item_Image = ?,
+        Item_Purity = ?,
+
         Item_Type = ?,
         Item_HSN = ?,
         Item_Category = ?,
@@ -3425,24 +3228,18 @@ const editItem = async (req, res, next) => {
       WHERE Item_Id = ?
       `,
       [
-        Item_Name,
+        cleanItemName,
+        itemImage,
+        cleanPurity,
+
         Item_Type || "Product",
-        Item_HSN || null,
-        Item_Category || "",
-
-        // Legacy unit
+        cleanHSN,
+        cleanCategory,
         Item_Unit || "",
-
-        // Item code
         Item_Code || null,
 
-        // =====================================================
         // PRICING
-        // =====================================================
-
-        //MRP ?? null,
         normalizeNumber(MRP) || null,
-        //Discount_On_MRP_For_Sale ?? null,
         normalizeNumber(Discount_On_MRP_For_Sale) || null,
 
         Sale_Price ?? null,
@@ -3454,20 +3251,12 @@ const editItem = async (req, res, next) => {
         Purchase_Price ?? null,
         Purchase_Price_Type || "Without_Tax",
 
-        // =====================================================
         // UNITS
-        // =====================================================
-
         newPrimary,
         newSecondary,
-        newSecondary
-          ? newConversion
-          : null,
+        newSecondary ? newConversion : null,
 
-        // =====================================================
         // STOCK
-        // =====================================================
-
         openingQuantity,
         atPrice,
         asOfDate,
@@ -3477,17 +3266,20 @@ const editItem = async (req, res, next) => {
         Item_Id,
       ]
     );
+
     console.log("MASTER UPDATE VALUES:", {
       Item_Id,
       MRP,
       normalizedMRP: normalizeNumber(MRP),
       finalMRP: normalizeNumber(MRP) || null,
       Discount_On_MRP_For_Sale,
-      finalDiscount: normalizeNumber(Discount_On_MRP_For_Sale) || null,
+      finalDiscount:
+        normalizeNumber(Discount_On_MRP_For_Sale) || null,
     });
 
     if (result.affectedRows === 0) {
       await connection.rollback();
+      transactionStarted = false;
 
       return res.status(404).json({
         success: false,
@@ -3496,7 +3288,7 @@ const editItem = async (req, res, next) => {
     }
 
     // =========================================================
-    // 14. SYNC UNIT IDS
+    // 18. SYNC UNIT IDS
     // =========================================================
 
     await syncUnitIdsForItem(
@@ -3505,14 +3297,12 @@ const editItem = async (req, res, next) => {
     );
 
     // =========================================================
-    // 15. UPDATE OPENING STOCK LEDGER
+    // 19. UPDATE OPENING STOCK LEDGER
     // =========================================================
 
     /*
-      IMPORTANT:
-
-      This preserves your existing behavior:
-      only create an opening-stock ledger entry when the
+      Preserving your original behavior:
+      create an opening-stock ledger entry only when the
       submitted Opening_Quantity is greater than zero.
     */
 
@@ -3536,25 +3326,20 @@ const editItem = async (req, res, next) => {
 
         quantity: Number(Opening_Quantity),
 
-        selectedUnit:
-          newPrimary || null,
+        selectedUnit: newPrimary || null,
 
-        baseQty:
-          Number(Opening_Quantity),
+        baseQty: Number(Opening_Quantity),
 
-        rate:
-          At_Price ?? null,
+        rate: At_Price ?? null,
 
         txnDate:
           As_Of_Date ||
-          new Date()
-            .toISOString()
-            .slice(0, 10),
+          new Date().toISOString().slice(0, 10),
       });
     }
 
     // =========================================================
-    // 16. UPDATE LIVE STOCK FROM LATEST LEDGER
+    // 20. UPDATE LIVE STOCK FROM LATEST LEDGER
     // =========================================================
 
     const [[latestLedger]] = await connection.query(
@@ -3584,7 +3369,7 @@ const editItem = async (req, res, next) => {
     );
 
     // =========================================================
-    // 17. SAVE UNIT CONVERSION HISTORY
+    // 21. SAVE UNIT CONVERSION HISTORY
     // =========================================================
 
     if (
@@ -3623,13 +3408,58 @@ const editItem = async (req, res, next) => {
     }
 
     // =========================================================
-    // 18. COMMIT
+    // 22. COMMIT TRANSACTION
     // =========================================================
 
     await connection.commit();
+    transactionStarted = false;
 
     // =========================================================
-    // 19. RESPONSE
+    // 23. DELETE OLD IMAGE AFTER SUCCESSFUL COMMIT
+    // =========================================================
+
+    /*
+      Only delete files stored under uploads/items.
+      Never attempt to delete external URLs or unrelated paths.
+    */
+
+    if (oldImageToDelete) {
+      const expectedPrefix = "/uploads/items/";
+
+      if (
+        typeof oldImageToDelete === "string" &&
+        oldImageToDelete.startsWith(expectedPrefix)
+      ) {
+        const oldFileName = path.basename(oldImageToDelete);
+
+        // Ensure the stored path contains only a filename.
+        if (
+          oldFileName &&
+          oldFileName === oldImageToDelete.slice(expectedPrefix.length)
+        ) {
+          const oldImageAbsolutePath = path.join(
+            process.cwd(),
+            "uploads",
+            "items",
+            oldFileName
+          );
+
+          try {
+            await fs.unlink(oldImageAbsolutePath);
+          } catch (fileError) {
+            if (fileError.code !== "ENOENT") {
+              console.error(
+                "Error deleting old item image:",
+                fileError
+              );
+            }
+          }
+        }
+      }
+    }
+
+    // =========================================================
+    // 24. RESPONSE
     // =========================================================
 
     return res.status(200).json({
@@ -3639,32 +3469,27 @@ const editItem = async (req, res, next) => {
       item: {
         Item_Id,
 
-        Item_Name,
+        Item_Name: cleanItemName,
+        Item_Image: itemImage,
+        Item_Purity: cleanPurity,
 
-        Item_Type:
-          Item_Type || "Product",
+        Item_Type: Item_Type || "Product",
 
-        Item_HSN:
-          Item_HSN || null,
+        Item_HSN: cleanHSN,
 
-        Item_Category,
+        Item_Category: cleanCategory,
 
-        Item_Unit:
-          Item_Unit || "",
+        Item_Unit: Item_Unit || "",
 
-        Item_Code:
-          Item_Code || null,
+        Item_Code: Item_Code || null,
 
-        // =====================================================
         // PRICING
-        // =====================================================
-
         MRP: MRP ?? null,
 
-        Discount_On_MRP_For_Sale: Discount_On_MRP_For_Sale ?? null,
+        Discount_On_MRP_For_Sale:
+          Discount_On_MRP_For_Sale ?? null,
 
-        Sale_Price:
-          Sale_Price ?? null,
+        Sale_Price: Sale_Price ?? null,
 
         Sale_Price_Type:
           Sale_Price_Type || "Without_Tax",
@@ -3675,54 +3500,52 @@ const editItem = async (req, res, next) => {
         Discount_Type_On_Sale_Price:
           Discount_Type_On_Sale_Price || "Percentage",
 
-        Purchase_Price:
-          Purchase_Price ?? null,
+        Purchase_Price: Purchase_Price ?? null,
 
         Purchase_Price_Type:
           Purchase_Price_Type || "Without_Tax",
 
-        // =====================================================
         // UNITS
-        // =====================================================
+        Primary_Unit: newPrimary,
 
-        Primary_Unit:
-          newPrimary,
+        Secondary_Unit: newSecondary,
 
-        Secondary_Unit:
-          newSecondary,
+        Conversion_Rate: newConversion,
 
-        Conversion_Rate:
-          newConversion,
-
-        // =====================================================
         // STOCK
-        // =====================================================
+        Stock_Quantity: latestLedger
+          ? Number(latestLedger.Running_Stock)
+          : 0,
 
-        Stock_Quantity:
-          latestLedger
-            ? Number(latestLedger.Running_Stock)
-            : 0,
+        Opening_Quantity: openingQuantity,
 
-        Opening_Quantity:
-          openingQuantity,
+        At_Price: atPrice,
 
-        At_Price:
-          atPrice,
+        As_Of_Date: asOfDate,
 
-        As_Of_Date:
-          asOfDate,
+        Min_Stock: minStock,
 
-        Min_Stock:
-          minStock,
-
-        Location:
-          location,
+        Location: location,
       },
     });
 
   } catch (err) {
-    if (connection) {
+    if (connection && transactionStarted) {
       await connection.rollback();
+    }
+
+    // Remove newly uploaded image if the DB operation failed.
+    if (savedImageAbsolutePath) {
+      try {
+        await fs.unlink(savedImageAbsolutePath);
+      } catch (fileError) {
+        if (fileError.code !== "ENOENT") {
+          console.error(
+            "Error removing newly uploaded item image:",
+            fileError
+          );
+        }
+      }
     }
 
     console.error(
@@ -3738,6 +3561,7 @@ const editItem = async (req, res, next) => {
     }
   }
 };
+
 
 const deleteItem = async (req, res, next) => {
   let connection;
@@ -3986,483 +3810,6 @@ const eachItemBillAndInvoiceNumbers = async (req, res, next) => {
 };
 
 
-
-
-//WORKED
-// const getAllItems = async (req, res, next) => {
-//   let connection;
-
-//   try {
-//     connection = await db.getConnection();
-
-//     const page = req.query.page
-//       ? parseInt(req.query.page, 10)
-//       : null;
-
-//     const search = req.query.search
-//       ? req.query.search.trim().toLowerCase()
-//       : "";
-
-//     const fromDate = req.query.fromDate || null;
-//     const toDate = req.query.toDate || null;
-
-//     const limit = 10;
-//     const offset = page ? (page - 1) * limit : 0;
-
-//     // =========================================================
-//     // 1. BUILD WHERE
-//     // =========================================================
-
-//     const whereClauses = [];
-//     const params = [];
-
-//     if (search) {
-//       whereClauses.push(`
-//         (
-//           LOWER(Item_Name) LIKE ?
-//           OR LOWER(Item_Category) LIKE ?
-//           OR LOWER(Item_HSN) LIKE ?
-//           OR LOWER(Item_Id) LIKE ?
-//           OR LOWER(Item_Unit) LIKE ?
-//           OR LOWER(Primary_Unit) LIKE ?
-//           OR LOWER(Secondary_Unit) LIKE ?
-//         )
-//       `);
-
-//       const like = `%${search}%`;
-
-//       params.push(
-//         like,
-//         like,
-//         like,
-//         like,
-//         like,
-//         like,
-//         like
-//       );
-//     }
-
-//     // =========================================================
-//     // 2. DATE FILTER
-//     // =========================================================
-
-//     if (fromDate && toDate) {
-//       whereClauses.push(`DATE(created_at) BETWEEN ? AND ?`);
-//       params.push(fromDate, toDate);
-
-//     } else if (fromDate) {
-//       whereClauses.push(`DATE(created_at) >= ?`);
-//       params.push(fromDate);
-
-//     } else if (toDate) {
-//       whereClauses.push(`DATE(created_at) <= ?`);
-//       params.push(toDate);
-//     }
-
-//     const whereSQL = whereClauses.length
-//       ? `WHERE ${whereClauses.join(" AND ")}`
-//       : "";
-
-//     // Keep params without pagination for COUNT query
-//     const filterParams = [...params];
-
-//     // =========================================================
-//     // 3. GET ITEMS
-//     // =========================================================
-
-//     // let query = `
-//     //   SELECT *
-//     //   FROM add_item
-//     //   ${whereSQL}
-//     //   ORDER BY created_at DESC
-//     // `;
-//     let query = `
-//   SELECT
-//     ai.*,
-
-
-//     pu.Unit_Name      AS Primary_Unit_Name,
-//     pu.Unit_Shorthand AS Primary_Unit_Shorthand,
-
-//     su.Unit_Name      AS Secondary_Unit_Name,
-//     su.Unit_Shorthand AS Secondary_Unit_Shorthand
-
-//   FROM add_item ai
-
-//   LEFT JOIN units pu
-//     ON ai.Primary_Unit_Id = pu.id
-
-//   LEFT JOIN units su
-//     ON ai.Secondary_Unit_Id = su.id
-
-//   ${whereSQL}
-
-//   ORDER BY ai.created_at DESC
-// `;
-
-//     if (page) {
-//       query += ` LIMIT ? OFFSET ?`;
-//       params.push(limit, offset);
-//     }
-
-//     const [items] = await connection.query(
-//       query,
-//       params
-//     );
-
-//     // =========================================================
-//     // 4. COUNT
-//     // =========================================================
-
-//     const [totalItems] = await connection.query(
-//       `
-//         SELECT COUNT(*) AS total
-//         FROM add_item
-//         ${whereSQL}
-//       `,
-//       filterParams
-//     );
-
-//     // =========================================================
-//     // 5. PURCHASE HISTORY
-//     // =========================================================
-
-//     // const [purchaseItems] = await connection.query(`
-//     //   SELECT
-//     //     Item_Id,
-//     //     Purchase_Price,
-//     //     Tax_Type
-//     //   FROM add_purchase_items
-//     //   ORDER BY created_at DESC
-//     // `);
-
-//     // =========================================================
-//     // 6. SALES HISTORY
-//     // =========================================================
-
-//     // const [salesItems] = await connection.query(`
-//     //   SELECT
-//     //     Item_Id,
-//     //     Sale_Price
-//     //   FROM add_sale_items
-//     //   ORDER BY created_at DESC
-//     // `);
-
-//     // =========================================================
-//     // 7. UNIT CONVERSION HISTORY
-//     // =========================================================
-
-//     // const [unitConversions] = await connection.query(`
-//     //   SELECT
-//     //     id,
-//     //     Item_Id,
-//     //     Primary_Unit,
-//     //     Secondary_Unit,
-//     //     Conversion_Rate,
-//     //     created_at
-//     //   FROM item_unit_conversions
-//     //   ORDER BY created_at DESC, id DESC
-//     // `);
-//     const [unitConversions] = await connection.query(`
-//       SELECT
-//         id,
-
-//         Primary_Unit,
-//         Secondary_Unit,
-//         Conversion_Rate,
-//         created_at
-//       FROM item_unit_conversions
-//       ORDER BY created_at DESC, id DESC
-//     `);
-//     // =========================================================
-//     // 7A. ITEMS USED IN TRANSACTIONS
-//     // =========================================================
-
-//     const [usedItems] = await connection.query(`
-// SELECT DISTINCT Item_Id
-// FROM (
-//     SELECT Item_Id FROM add_purchase_items
-
-//     UNION
-
-//     SELECT Item_Id FROM add_sale_items
-
-//     UNION
-
-//     SELECT Item_Id FROM purchase_return_items
-
-//     UNION
-
-//     SELECT Item_Id FROM sale_return_items
-// ) t
-// `);
-
-//     const usedItemSet = new Set(
-//       usedItems.map((row) => row.Item_Id)
-//     );
-
-//     // =========================================================
-//     // 8. LATEST PURCHASE PRICE + TAX
-//     // =========================================================
-
-//     // const latestPurchasePrice = {};
-//     // const latestTaxType = {};
-
-//     // purchaseItems.forEach((row) => {
-//     //   if (latestPurchasePrice[row.Item_Id] === undefined) {
-//     //     latestPurchasePrice[row.Item_Id] =
-//     //       row.Purchase_Price;
-
-//     //     latestTaxType[row.Item_Id] =
-//     //       row.Tax_Type;
-//     //   }
-//     // });
-
-//     // =========================================================
-//     // 9. LATEST SALE PRICE
-//     // =========================================================
-
-//     // const latestSalePrice = {};
-
-//     // salesItems.forEach((row) => {
-//     //   if (latestSalePrice[row.Item_Id] === undefined) {
-//     //     latestSalePrice[row.Item_Id] =
-//     //       row.Sale_Price;
-//     //   }
-//     // });
-
-//     // =========================================================
-//     // 10. GROUP CONVERSIONS BY ITEM
-//     // =========================================================
-
-//     const conversionsByItem = {};
-
-//     unitConversions.forEach((conversion) => {
-//       if (!conversionsByItem[conversion.Item_Id]) {
-//         conversionsByItem[conversion.Item_Id] = [];
-//       }
-
-//       conversionsByItem[conversion.Item_Id].push({
-//         id: conversion.id,
-
-//         Primary_Unit:
-//           conversion.Primary_Unit,
-
-//         Secondary_Unit:
-//           conversion.Secondary_Unit,
-
-//         Conversion_Rate:
-//           Number(conversion.Conversion_Rate),
-//       });
-//     });
-
-//     // =========================================================
-//     // 11. MERGE EVERYTHING
-//     // =========================================================
-
-//     // const combined = items.map((item) => ({
-//     //   ...item,
-
-//     //   Purchase_Price:
-//     //     latestPurchasePrice[item.Item_Id] ?? 0,
-
-//     //   Tax_Type:
-//     //     latestTaxType[item.Item_Id] ?? null,
-
-//     //   Sale_Price:
-//     //     latestSalePrice[item.Item_Id] ?? 0,
-
-//     //   // All previously saved conversions
-//     //   unitConversions:
-//     //     conversionsByItem[item.Item_Id] || [],
-//     // }));
-//     // =========================================================
-//     // 11. MERGE EVERYTHING
-//     // =========================================================
-// //     const [unitMaster] = await connection.query(`
-// //   SELECT
-// //     Unit_Name,
-// //     Unit_Shorthand
-// //   FROM units
-// // `);
-// //     const unitLookup = {};
-
-// //     unitMaster.forEach((unit) => {
-// //       unitLookup[unit.Unit_Shorthand] = unit.Unit_Name;
-// //     });
-// const combined = items.map((item) => {
-//   const availableUnits = [];
-
-//   // PRIMARY
-//   if (item.Primary_Unit_Id) {
-//     availableUnits.push({
-//       Unit_Id: item.Primary_Unit_Id,
-//       Unit_Shorthand:
-//         item.Primary_Unit_Shorthand,
-
-//       Unit_Name:
-//         item.Primary_Unit_Name,
-//     });
-//   }
-
-//   // SECONDARY
-//   if (
-//     item.Secondary_Unit_Id &&
-//     item.Secondary_Unit_Id !== item.Primary_Unit_Id
-//   ) {
-//     availableUnits.push({
-//       Unit_Id: item.Secondary_Unit_Id,
-
-//       Unit_Shorthand:
-//         item.Secondary_Unit_Shorthand,
-
-//       Unit_Name:
-//         item.Secondary_Unit_Name,
-//     });
-//   }
-
-//   const hasTransactions =
-//     usedItemSet.has(item.Item_Id);
-
-//   const canEditUnits =
-//     !item.Primary_Unit_Id
-//       ? true
-//       : !item.Secondary_Unit_Id
-//       ? true
-//       : !hasTransactions;
-
-//   const isService =
-//     item.Item_Type === "Service";
-
-//   return {
-//     ...item,
-//  //Item_Unit:item.Item_Unit_Shorthand || item.Item_Unit,
-
-//   // Primary_Unit:
-//   //   item.Primary_Unit_Shorthand || item.Primary_Unit,
-
-//   // Secondary_Unit:
-//   //   item.Secondary_Unit_Shorthand || item.Secondary_Unit,
-//     Purchase_Price: isService
-//       ? null
-//       : (item.Purchase_Price ?? 0),
-
-//     Stock_Quantity: isService
-//       ? null
-//       : (item.Stock_Quantity ?? 0),
-
-//     Sale_Price:item.Sale_Price ?? 0,
-
-//     Available_Units:availableUnits,
-
-//     unitConversions:conversionsByItem[item.Item_Id] || [],
-
-//     Can_Edit_Units:canEditUnits,
-//   };
-// });
-//     // const combined = items.map((item) => {
-//     //   // =======================================================
-//     //   // AVAILABLE UNITS = CURRENT ITEM MASTER ONLY
-//     //   //
-//     //   // Example:
-//     //   // Current master:
-//     //   // Primary   = Kgs
-//     //   // Secondary = BOX
-//     //   //
-//     //   // Available_Units:
-//     //   // Kgs + BOX
-//     //   //
-//     //   // OLD Kgs/gm conversions are NOT included here.
-//     //   // =======================================================
-
-//     //   const availableUnits = [];
-
-//     //   // PRIMARY
-//     //   if (item.Primary_Unit) {
-//     //     availableUnits.push({
-//     //       Unit_Shorthand: item.Primary_Unit,
-
-//     //       Unit_Name:
-//     //         unitLookup[item.Primary_Unit] ||
-//     //         item.Primary_Unit,
-//     //     });
-//     //   }
-
-//     //   // SECONDARY
-//     //   if (
-//     //     item.Secondary_Unit &&
-//     //     item.Secondary_Unit !== item.Primary_Unit
-//     //   ) {
-//     //     availableUnits.push({
-//     //       Unit_Shorthand: item.Secondary_Unit,
-
-//     //       Unit_Name:
-//     //         unitLookup[item.Secondary_Unit] ||
-//     //         item.Secondary_Unit,
-//     //     });
-//     //   }
-//     //   const hasTransactions = usedItemSet.has(item.Item_Id);
-
-//     //   const canEditUnits =
-//     //     !item.Primary_Unit
-//     //       ? true
-//     //       : !item.Secondary_Unit
-//     //         ? true
-//     //         : !hasTransactions;
-
-//     //   const isService = item.Item_Type === "Service";
-//     //   return {
-//     //     ...item,
-
-//     //     // Prices now come directly from add_item
-//     //     Purchase_Price: isService
-//     //       ? null
-//     //       : (item.Purchase_Price ?? 0),
-//     //     //Purchase_Price: item.Purchase_Price ?? 0,
-
-//     //     Stock_Quantity: isService
-//     //       ? null
-//     //       : (item.Stock_Quantity ?? 0),
-//     //     Sale_Price: item.Sale_Price ?? 0,
-
-//     //     Available_Units: availableUnits,
-
-//     //     unitConversions: conversionsByItem[item.Item_Id] || [],
-
-//     //     Can_Edit_Units: canEditUnits,
-//     //   };
-
-//     // });
-
-//     // =========================================================
-//     // 12. RESPONSE
-//     // =========================================================
-
-//     return res.status(200).json({
-//       success: true,
-
-//       currentPage: page || 1,
-
-//       totalPages: page
-//         ? Math.ceil(totalItems[0].total / limit)
-//         : 1,
-
-//       totalItems: totalItems[0].total,
-
-//       items: combined,
-//     });
-
-//   } catch (err) {
-//     console.error("❌ Error fetching items:", err);
-//     next(err);
-
-//   } finally {
-//     if (connection) {
-//       connection.release();
-//     }
-//   }
-// };
-
 const getAllItems = async (req, res, next) => {
   let connection;
 
@@ -4548,6 +3895,8 @@ const getAllItems = async (req, res, next) => {
     ai.Item_Type,
     ai.Item_Name,
     ai.Item_HSN,
+    ai.Item_Purity,
+    ai.Item_Image,
 
     -- CURRENT ITEM UNIT FROM units
     iu.Unit_Shorthand AS Item_Unit,
@@ -4695,36 +4044,6 @@ FROM (
     );
 
     // =========================================================
-    // 8. LATEST PURCHASE PRICE + TAX
-    // =========================================================
-
-    // const latestPurchasePrice = {};
-    // const latestTaxType = {};
-
-    // purchaseItems.forEach((row) => {
-    //   if (latestPurchasePrice[row.Item_Id] === undefined) {
-    //     latestPurchasePrice[row.Item_Id] =
-    //       row.Purchase_Price;
-
-    //     latestTaxType[row.Item_Id] =
-    //       row.Tax_Type;
-    //   }
-    // });
-
-    // =========================================================
-    // 9. LATEST SALE PRICE
-    // =========================================================
-
-    // const latestSalePrice = {};
-
-    // salesItems.forEach((row) => {
-    //   if (latestSalePrice[row.Item_Id] === undefined) {
-    //     latestSalePrice[row.Item_Id] =
-    //       row.Sale_Price;
-    //   }
-    // });
-
-    // =========================================================
     // 10. GROUP CONVERSIONS BY ITEM
     // =========================================================
 
@@ -4799,13 +4118,7 @@ FROM (
 
       return {
         ...item,
-        //Item_Unit:item.Item_Unit_Shorthand || item.Item_Unit,
 
-        // Primary_Unit:
-        //   item.Primary_Unit_Shorthand || item.Primary_Unit,
-
-        // Secondary_Unit:
-        //   item.Secondary_Unit_Shorthand || item.Secondary_Unit,
         Purchase_Price: isService
           ? null
           : (item.Purchase_Price ?? 0),
@@ -4876,6 +4189,247 @@ FROM (
   }
 };
 
+// const getItemsForDropdown = async (req, res, next) => {
+//   let connection;
+
+//   try {
+//     connection = await db.getConnection();
+
+//     const search = req.query.search?.trim() || "";
+//     const cursor = req.query.cursor
+//       ? Number(req.query.cursor)
+//       : null;
+
+//     const limit = Math.min(
+//       Number(req.query.limit) || 20,
+//       50
+//     );
+
+//     const params = [];
+//     const whereClauses = [];
+
+//     // =====================================================
+//     // SEARCH ENTIRE ITEM TABLE
+//     // =====================================================
+
+//     if (search) {
+//       const like = `%${search}%`;
+
+//       whereClauses.push(`
+//         (
+//           LOWER(ai.Item_Name) LIKE LOWER(?)
+//           OR LOWER(ai.Item_Code) LIKE LOWER(?)
+//           OR LOWER(ai.Item_Id) LIKE LOWER(?)
+//           OR LOWER(ai.Item_Category) LIKE LOWER(?)
+//           OR LOWER(ai.Item_HSN) LIKE LOWER(?)
+//         )
+//       `);
+
+//       params.push(
+//         like,
+//         like,
+//         like,
+//         like,
+//         like
+//       );
+//     }
+
+//     // =====================================================
+//     // CURSOR
+//     // =====================================================
+
+//     if (cursor) {
+//       whereClauses.push(`ai.id < ?`);
+//       params.push(cursor);
+//     }
+
+//     const whereSQL = whereClauses.length
+//       ? `WHERE ${whereClauses.join(" AND ")}`
+//       : "";
+
+//     // =====================================================
+//     // FETCH ONE EXTRA
+//     // =====================================================
+
+//     const [rows] = await connection.query(
+//       `
+//  SELECT
+//   ai.id,
+//   ai.Item_Id,
+//   ai.Item_Type,
+
+//   ai.Item_Name,
+//   ai.Item_HSN,
+//   ai.Item_Category,
+//   ai.Item_Code,
+
+//   ai.MRP,
+//   ai.Discount_On_MRP_For_Sale,
+
+//   ai.Sale_Price,
+//   ai.Sale_Price_Type,
+//   ai.Discount_On_Sale_Price,
+//   ai.Discount_Type_On_Sale_Price,
+
+//   ai.Purchase_Price,
+//   ai.Purchase_Price_Type,
+
+//   ai.Item_Unit_Id,
+//   iu.Unit_Shorthand AS Item_Unit,
+//   iu.Unit_Name AS Item_Unit_Name,
+
+//   ai.Primary_Unit_Id,
+//   pu.Unit_Shorthand AS Primary_Unit,
+//   pu.Unit_Name AS Primary_Unit_Name,
+
+//   ai.Secondary_Unit_Id,
+//   su.Unit_Shorthand AS Secondary_Unit,
+//   su.Unit_Name AS Secondary_Unit_Name,
+
+//   ai.Conversion_Rate,
+//   ai.Stock_Quantity
+
+// FROM add_item ai
+
+// LEFT JOIN units iu
+//   ON ai.Item_Unit_Id = iu.id
+
+// LEFT JOIN units pu
+//   ON ai.Primary_Unit_Id = pu.id
+
+// LEFT JOIN units su
+//   ON ai.Secondary_Unit_Id = su.id
+
+// ${whereSQL}
+
+// ORDER BY ai.id DESC
+
+// LIMIT ?
+//   `,
+//       [...params, limit + 1]
+//     );
+//     // =====================================================
+//     // HAS MORE
+//     // =====================================================
+
+//     const hasMore = rows.length > limit;
+
+//     // =====================================================
+//     // GET ONLY THE ACTUAL PAGE ITEMS
+//     // AND FORMAT THEM
+//     // =====================================================
+
+//     const items = rows
+//       .slice(0, limit)
+//       .map((item) => {
+
+//         const availableUnits = [];
+
+//         // -------------------------------------------------
+//         // PRIMARY UNIT
+//         // -------------------------------------------------
+
+//         if (item.Primary_Unit_Id) {
+//           availableUnits.push({
+//             Unit_Id: item.Primary_Unit_Id,
+//             Unit_Shorthand: item.Primary_Unit,
+//             Unit_Name: item.Primary_Unit_Name,
+//           });
+//         }
+
+//         // -------------------------------------------------
+//         // SECONDARY UNIT
+//         // -------------------------------------------------
+
+//         if (
+//           item.Secondary_Unit_Id &&
+//           item.Secondary_Unit_Id !== item.Primary_Unit_Id
+//         ) {
+//           availableUnits.push({
+//             Unit_Id: item.Secondary_Unit_Id,
+//             Unit_Shorthand: item.Secondary_Unit,
+//             Unit_Name: item.Secondary_Unit_Name,
+//           });
+//         }
+
+//         // -------------------------------------------------
+//         // RETURN FORMATTED ITEM
+//         // -------------------------------------------------
+
+//         return {
+//           ...item,
+
+//           Sale_Price:
+//             item.Sale_Price !== null
+//               ? Number(item.Sale_Price)
+//               : 0,
+
+//           Purchase_Price:
+//             item.Purchase_Price !== null
+//               ? Number(item.Purchase_Price)
+//               : 0,
+
+//           MRP:
+//             item.MRP !== null
+//               ? Number(item.MRP)
+//               : null,
+
+//           Discount_On_MRP_For_Sale:
+//             item.Discount_On_MRP_For_Sale !== null
+//               ? Number(item.Discount_On_MRP_For_Sale)
+//               : null,
+
+//           Discount_On_Sale_Price:
+//             item.Discount_On_Sale_Price !== null
+//               ? Number(item.Discount_On_Sale_Price)
+//               : null,
+
+//           Conversion_Rate:
+//             item.Conversion_Rate !== null
+//               ? Number(item.Conversion_Rate)
+//               : null,
+
+//           Stock_Quantity:
+//             Number(item.Stock_Quantity || 0),
+
+//           Available_Units: availableUnits,
+//         };
+//       });
+
+//     // =====================================================
+//     // NEXT CURSOR
+//     // =====================================================
+
+//     const nextCursor =
+//       hasMore && items.length > 0
+//         ? items[items.length - 1].id
+//         : null;
+
+//     // =====================================================
+//     // RESPONSE
+//     // =====================================================
+
+//     return res.status(200).json({
+//       success: true,
+//       items,
+//       hasMore,
+//       nextCursor,
+//     });
+
+//   } catch (err) {
+//     console.error(
+//       "❌ Error fetching items for dropdown:",
+//       err
+//     );
+
+//     next(err);
+
+//   } finally {
+//     if (connection) {
+//       connection.release();
+//     }
+//   }
+// };
 const getItemsForDropdown = async (req, res, next) => {
   let connection;
 
@@ -4883,22 +4437,30 @@ const getItemsForDropdown = async (req, res, next) => {
     connection = await db.getConnection();
 
     const search = req.query.search?.trim() || "";
+    const category = req.query.category?.trim() || "";
+
     const cursor = req.query.cursor
       ? Number(req.query.cursor)
       : null;
 
     const limit = Math.min(
-      Number(req.query.limit) || 20,
+      Math.max(Number(req.query.limit) || 20, 1),
       50
     );
 
     const params = [];
     const whereClauses = [];
 
-    // =====================================================
-    // SEARCH ENTIRE ITEM TABLE
-    // =====================================================
+    // CATEGORY FILTER
+    if (category) {
+      whereClauses.push(`
+        LOWER(TRIM(ai.Item_Category)) = LOWER(TRIM(?))
+      `);
 
+      params.push(category);
+    }
+
+    // SEARCH
     if (search) {
       const like = `%${search}%`;
 
@@ -4907,25 +4469,14 @@ const getItemsForDropdown = async (req, res, next) => {
           LOWER(ai.Item_Name) LIKE LOWER(?)
           OR LOWER(ai.Item_Code) LIKE LOWER(?)
           OR LOWER(ai.Item_Id) LIKE LOWER(?)
-          OR LOWER(ai.Item_Category) LIKE LOWER(?)
-          OR LOWER(ai.Item_HSN) LIKE LOWER(?)
         )
       `);
 
-      params.push(
-        like,
-        like,
-        like,
-        like,
-        like
-      );
+      params.push(like, like, like);
     }
 
-    // =====================================================
     // CURSOR
-    // =====================================================
-
-    if (cursor) {
+    if (cursor && Number.isFinite(cursor)) {
       whereClauses.push(`ai.id < ?`);
       params.push(cursor);
     }
@@ -4934,167 +4485,82 @@ const getItemsForDropdown = async (req, res, next) => {
       ? `WHERE ${whereClauses.join(" AND ")}`
       : "";
 
-    // =====================================================
-    // FETCH ONE EXTRA
-    // =====================================================
-
+    // FETCH ONE EXTRA RECORD
     const [rows] = await connection.query(
       `
- SELECT
-  ai.id,
-  ai.Item_Id,
-  ai.Item_Type,
+        SELECT
+          ai.id,
+          ai.Item_Id,
+          ai.Item_Name,
+          ai.Item_HSN,
+          ai.Item_Category,
+          ai.Item_Purity,
 
-  ai.Item_Name,
-  ai.Item_HSN,
-  ai.Item_Category,
-  ai.Item_Code,
+          ai.Primary_Unit_Id,
+          pu.Unit_Shorthand AS Primary_Unit,
+          pu.Unit_Name AS Primary_Unit_Name,
 
-  ai.MRP,
-  ai.Discount_On_MRP_For_Sale,
+          ai.Secondary_Unit_Id,
+          su.Unit_Shorthand AS Secondary_Unit,
+          su.Unit_Name AS Secondary_Unit_Name,
 
-  ai.Sale_Price,
-  ai.Sale_Price_Type,
-  ai.Discount_On_Sale_Price,
-  ai.Discount_Type_On_Sale_Price,
+          ai.Conversion_Rate
 
-  ai.Purchase_Price,
-  ai.Purchase_Price_Type,
+        FROM add_item ai
 
-  ai.Item_Unit_Id,
-  iu.Unit_Shorthand AS Item_Unit,
-  iu.Unit_Name AS Item_Unit_Name,
+        LEFT JOIN units pu
+          ON ai.Primary_Unit_Id = pu.id
 
-  ai.Primary_Unit_Id,
-  pu.Unit_Shorthand AS Primary_Unit,
-  pu.Unit_Name AS Primary_Unit_Name,
+        LEFT JOIN units su
+          ON ai.Secondary_Unit_Id = su.id
 
-  ai.Secondary_Unit_Id,
-  su.Unit_Shorthand AS Secondary_Unit,
-  su.Unit_Name AS Secondary_Unit_Name,
+        ${whereSQL}
 
-  ai.Conversion_Rate,
-  ai.Stock_Quantity
+        ORDER BY ai.id DESC
 
-FROM add_item ai
-
-LEFT JOIN units iu
-  ON ai.Item_Unit_Id = iu.id
-
-LEFT JOIN units pu
-  ON ai.Primary_Unit_Id = pu.id
-
-LEFT JOIN units su
-  ON ai.Secondary_Unit_Id = su.id
-
-${whereSQL}
-
-ORDER BY ai.id DESC
-
-LIMIT ?
-  `,
+        LIMIT ?
+      `,
       [...params, limit + 1]
     );
-    // =====================================================
-    // HAS MORE
-    // =====================================================
 
     const hasMore = rows.length > limit;
 
-    // =====================================================
-    // GET ONLY THE ACTUAL PAGE ITEMS
-    // AND FORMAT THEM
-    // =====================================================
+    const items = rows.slice(0, limit).map((item) => {
+      const availableUnits = [];
 
-    const items = rows
-      .slice(0, limit)
-      .map((item) => {
+      if (item.Primary_Unit_Id) {
+        availableUnits.push({
+          Unit_Id: item.Primary_Unit_Id,
+          Unit_Shorthand: item.Primary_Unit,
+          Unit_Name: item.Primary_Unit_Name,
+        });
+      }
 
-        const availableUnits = [];
+      if (
+        item.Secondary_Unit_Id &&
+        item.Secondary_Unit_Id !== item.Primary_Unit_Id
+      ) {
+        availableUnits.push({
+          Unit_Id: item.Secondary_Unit_Id,
+          Unit_Shorthand: item.Secondary_Unit,
+          Unit_Name: item.Secondary_Unit_Name,
+        });
+      }
 
-        // -------------------------------------------------
-        // PRIMARY UNIT
-        // -------------------------------------------------
-
-        if (item.Primary_Unit_Id) {
-          availableUnits.push({
-            Unit_Id: item.Primary_Unit_Id,
-            Unit_Shorthand: item.Primary_Unit,
-            Unit_Name: item.Primary_Unit_Name,
-          });
-        }
-
-        // -------------------------------------------------
-        // SECONDARY UNIT
-        // -------------------------------------------------
-
-        if (
-          item.Secondary_Unit_Id &&
-          item.Secondary_Unit_Id !== item.Primary_Unit_Id
-        ) {
-          availableUnits.push({
-            Unit_Id: item.Secondary_Unit_Id,
-            Unit_Shorthand: item.Secondary_Unit,
-            Unit_Name: item.Secondary_Unit_Name,
-          });
-        }
-
-        // -------------------------------------------------
-        // RETURN FORMATTED ITEM
-        // -------------------------------------------------
-
-        return {
-          ...item,
-
-          Sale_Price:
-            item.Sale_Price !== null
-              ? Number(item.Sale_Price)
-              : 0,
-
-          Purchase_Price:
-            item.Purchase_Price !== null
-              ? Number(item.Purchase_Price)
-              : 0,
-
-          MRP:
-            item.MRP !== null
-              ? Number(item.MRP)
-              : null,
-
-          Discount_On_MRP_For_Sale:
-            item.Discount_On_MRP_For_Sale !== null
-              ? Number(item.Discount_On_MRP_For_Sale)
-              : null,
-
-          Discount_On_Sale_Price:
-            item.Discount_On_Sale_Price !== null
-              ? Number(item.Discount_On_Sale_Price)
-              : null,
-
-          Conversion_Rate:
-            item.Conversion_Rate !== null
-              ? Number(item.Conversion_Rate)
-              : null,
-
-          Stock_Quantity:
-            Number(item.Stock_Quantity || 0),
-
-          Available_Units: availableUnits,
-        };
-      });
-
-    // =====================================================
-    // NEXT CURSOR
-    // =====================================================
+      return {
+        ...item,
+        Conversion_Rate:
+          item.Conversion_Rate !== null
+            ? Number(item.Conversion_Rate)
+            : null,
+        Available_Units: availableUnits,
+      };
+    });
 
     const nextCursor =
       hasMore && items.length > 0
         ? items[items.length - 1].id
         : null;
-
-    // =====================================================
-    // RESPONSE
-    // =====================================================
 
     return res.status(200).json({
       success: true,
@@ -5104,11 +4570,7 @@ LIMIT ?
     });
 
   } catch (err) {
-    console.error(
-      "❌ Error fetching items for dropdown:",
-      err
-    );
-
+    console.error("Error fetching items for dropdown:", err);
     next(err);
 
   } finally {
@@ -5117,10 +4579,174 @@ LIMIT ?
     }
   }
 };
+// const getItemByName = async (req, res, next) => {
+//   try {
+//     const name = req.query.name?.trim();
+
+//     if (!name) {
+//       return res.status(400).json({
+//         success: false,
+//         message: "Item name is required.",
+//       });
+//     }
+
+//     const [rows] = await db.query(
+//       `
+//       SELECT
+//         ai.id,
+//         ai.Item_Id,
+//         ai.Item_Type,
+
+//         ai.Item_Name,
+//         ai.Item_HSN,
+//         ai.Item_Category,
+//         ai.Item_Code,
+
+//         ai.MRP,
+//         ai.Discount_On_MRP_For_Sale,
+
+//         ai.Sale_Price,
+//         ai.Sale_Price_Type,
+//         ai.Discount_On_Sale_Price,
+//         ai.Discount_Type_On_Sale_Price,
+
+//         ai.Purchase_Price,
+//         ai.Purchase_Price_Type,
+
+//         ai.Item_Unit_Id,
+//         iu.Unit_Shorthand AS Item_Unit,
+//         iu.Unit_Name AS Item_Unit_Name,
+
+//         ai.Primary_Unit_Id,
+//         pu.Unit_Shorthand AS Primary_Unit,
+//         pu.Unit_Name AS Primary_Unit_Name,
+
+//         ai.Secondary_Unit_Id,
+//         su.Unit_Shorthand AS Secondary_Unit,
+//         su.Unit_Name AS Secondary_Unit_Name,
+
+//         ai.Conversion_Rate,
+
+//         ai.Stock_Quantity
+
+//       FROM add_item ai
+
+//       LEFT JOIN units iu
+//         ON ai.Item_Unit_Id = iu.id
+
+//       LEFT JOIN units pu
+//         ON ai.Primary_Unit_Id = pu.id
+
+//       LEFT JOIN units su
+//         ON ai.Secondary_Unit_Id = su.id
+
+//       WHERE ai.Item_Name = ?
+
+//       LIMIT 1
+//       `,
+//       [name]
+//     );
+
+//     if (rows.length === 0) {
+//       return res.status(404).json({
+//         success: false,
+//         message: `No item found with name "${name}".`,
+//       });
+//     }
+
+//     const item = rows[0];
+
+//     // =====================================================
+//     // AVAILABLE UNITS
+//     // =====================================================
+
+//     const availableUnits = [];
+
+//     if (item.Primary_Unit_Id) {
+//       availableUnits.push({
+//         Unit_Id: item.Primary_Unit_Id,
+//         Unit_Shorthand: item.Primary_Unit,
+//         Unit_Name: item.Primary_Unit_Name,
+//       });
+//     }
+
+//     if (
+//       item.Secondary_Unit_Id &&
+//       item.Secondary_Unit_Id !== item.Primary_Unit_Id
+//     ) {
+//       availableUnits.push({
+//         Unit_Id: item.Secondary_Unit_Id,
+//         Unit_Shorthand: item.Secondary_Unit,
+//         Unit_Name: item.Secondary_Unit_Name,
+//       });
+//     }
+
+//     // =====================================================
+//     // RESPONSE
+//     // =====================================================
+
+//     return res.status(200).json({
+//       success: true,
+
+//       item: {
+//         ...item,
+
+//         Sale_Price:
+//           item.Sale_Price !== null
+//             ? Number(item.Sale_Price)
+//             : 0,
+
+//         Purchase_Price:
+//           item.Purchase_Price !== null
+//             ? Number(item.Purchase_Price)
+//             : 0,
+
+//         MRP:
+//           item.MRP !== null
+//             ? Number(item.MRP)
+//             : null,
+
+//         Discount_On_MRP_For_Sale:
+//           item.Discount_On_MRP_For_Sale !== null
+//             ? Number(item.Discount_On_MRP_For_Sale)
+//             : null,
+
+//         Discount_On_Sale_Price:
+//           item.Discount_On_Sale_Price !== null
+//             ? Number(item.Discount_On_Sale_Price)
+//             : null,
+
+//         Conversion_Rate:
+//           item.Conversion_Rate !== null
+//             ? Number(item.Conversion_Rate)
+//             : null,
+
+//         Stock_Quantity:
+//           Number(item.Stock_Quantity || 0),
+
+//         Available_Units: availableUnits,
+//       },
+//     });
+
+//   } catch (err) {
+//     console.error(
+//       "❌ Error fetching item by name:",
+//       err
+//     );
+
+//     next(err);
+//   }
+// };
+
 
 const getItemByName = async (req, res, next) => {
   try {
     const name = req.query.name?.trim();
+    const category = req.query.category?.trim() || "";
+
+    // =====================================================
+    // VALIDATION
+    // =====================================================
 
     if (!name) {
       return res.status(400).json({
@@ -5129,8 +4755,13 @@ const getItemByName = async (req, res, next) => {
       });
     }
 
-    const [rows] = await db.query(
-      `
+    // =====================================================
+    // BUILD QUERY
+    // =====================================================
+
+    const params = [name];
+
+    let sql = `
       SELECT
         ai.id,
         ai.Item_Id,
@@ -5179,17 +4810,40 @@ const getItemByName = async (req, res, next) => {
       LEFT JOIN units su
         ON ai.Secondary_Unit_Id = su.id
 
-      WHERE ai.Item_Name = ?
+      WHERE TRIM(ai.Item_Name) = TRIM(?)
+    `;
 
+    // =====================================================
+    // CATEGORY FILTER
+    // If category is provided, return only matching items.
+    // If category is empty, search across all categories.
+    // =====================================================
+
+    if (category) {
+      sql += `
+        AND LOWER(TRIM(ai.Item_Category)) = LOWER(TRIM(?))
+      `;
+
+      params.push(category);
+    }
+
+    sql += `
+      ORDER BY ai.id DESC
       LIMIT 1
-      `,
-      [name]
-    );
+    `;
+
+    const [rows] = await db.query(sql, params);
+
+    // =====================================================
+    // ITEM NOT FOUND
+    // =====================================================
 
     if (rows.length === 0) {
       return res.status(404).json({
         success: false,
-        message: `No item found with name "${name}".`,
+        message: category
+          ? `No item found with name "${name}" in category "${category}".`
+          : `No item found with name "${name}".`,
       });
     }
 
@@ -5276,663 +4930,8 @@ const getItemByName = async (req, res, next) => {
     next(err);
   }
 };
-//PREVIOUS
-// const getAllItemsForLedger = async (req, res, next) => {
-//   let connection;
 
-//   try {
-//     connection = await db.getConnection();
 
-//     // =========================================================
-//     // 1. SEARCH
-//     // =========================================================
-
-//     const search = req.query.search
-//       ? req.query.search.trim().toLowerCase()
-//       : "";
-//     const limit = parseInt(req.query.limit, 10) || 10;
-//     const cursorId = req.query.cursor ? Number(req.query.cursor) : null;
-//     const type = req.query.type?.trim();
-
-
-//     const whereParts = [];
-//     const params = [];
-
-
-//   //   if (search) {
-//   //     const like = `%${search}%`;
-
-//   //     whereParts.push(`(
-//   //   LOWER(Item_Name) LIKE ?
-//   //   OR LOWER(Item_Category) LIKE ?
-//   //   OR LOWER(Item_HSN) LIKE ?
-//   //   OR LOWER(Item_Id) LIKE ?
-//   //   OR LOWER(Item_Unit) LIKE ?
-//   //   OR LOWER(Primary_Unit) LIKE ?
-//   //   OR LOWER(Secondary_Unit) LIKE ?
-//   // )`);
-
-//   //     params.push(like, like, like, like, like, like, like);
-//   //   }
-
-//   //   if (type === "Product") {
-//   //     whereParts.push(`Item_Type = 'Product'`);
-//   //   }
-
-//   //   if (type === "Service") {
-//   //     whereParts.push(`Item_Type = 'Service'`);
-//   //   }
-
-//   //   if (cursorId) {
-//   //     whereParts.push(`id < ?`);
-//   //     params.push(cursorId);
-//   //   }
-// if (search) {
-//   const like = `%${search}%`;
-
-//   whereParts.push(`(
-//     LOWER(ai.Item_Name) LIKE ?
-//     OR LOWER(ai.Item_Category) LIKE ?
-//     OR LOWER(ai.Item_HSN) LIKE ?
-//     OR LOWER(ai.Item_Id) LIKE ?
-//     OR LOWER(ai.Item_Unit) LIKE ?
-//     OR LOWER(ai.Primary_Unit) LIKE ?
-//     OR LOWER(ai.Secondary_Unit) LIKE ?
-//   )`);
-
-//   params.push(like, like, like, like, like, like, like);
-// }
-
-// if (type === "Product") {
-//   whereParts.push(`ai.Item_Type = 'Product'`);
-// }
-
-// if (type === "Service") {
-//   whereParts.push(`ai.Item_Type = 'Service'`);
-// }
-
-// if (cursorId) {
-//   whereParts.push(`ai.id < ?`);
-//   params.push(cursorId);
-// }
-//     const whereSQL =
-//       whereParts.length
-//         ? `WHERE ${whereParts.join(" AND ")}`
-//         : "";
-
-//     // =========================================================
-//     // 2. GET ALL ITEMS
-//     //
-//     // Same important fields as getAllItems
-//     // =========================================================
-
-//     // const [items] = await connection.query(
-//     //   `
-//     //   SELECT
-//     //     id,
-//     //     Item_Id,
-//     //     Item_Name,
-//     //     Item_HSN,
-//     //     Item_Category,
-//     //     Item_Unit,
-
-//     //     Primary_Unit,
-//     //     Secondary_Unit,
-//     //     Conversion_Rate,
-
-//     //     Stock_Quantity,
-//     //     Opening_Quantity,
-//     //     At_Price,
-//     //     As_Of_Date,
-//     //     Min_Stock,
-//     //     Location,
-
-//     //     created_at,
-//     //     updated_at
-
-//     //   FROM add_item
-
-//     //   ${whereSQL}
-
-//     // ORDER BY id DESC
-//     //   `,
-//     //   [...params, limit + 1]
-//     // );
-
-//     // =========================================================
-//     // 3. PURCHASE HISTORY
-//     //
-//     // Used to get latest purchase price + tax type
-//     // =========================================================
-
-//     const [purchaseItems] = await connection.query(
-//       `
-//       SELECT
-//         Item_Id,
-//         Purchase_Price,
-//         Tax_Type,
-//         created_at
-//       FROM add_purchase_items
-//       ORDER BY created_at DESC
-//       `
-//     );
-
-//     // =========================================================
-//     // 4. SALES HISTORY
-//     //
-//     // Used to get latest sale price
-//     // =========================================================
-
-//     const [salesItems] = await connection.query(
-//       `
-//       SELECT
-//         Item_Id,
-//         Sale_Price,
-//         created_at
-//       FROM add_sale_items
-//       ORDER BY created_at DESC
-//       `
-//     );
-
-//     // =========================================================
-//     // 5. UNIT CONVERSION HISTORY
-//     // =========================================================
-
-//     // const [unitConversions] = await connection.query(
-//     //   `
-//     //   SELECT
-//     //     id,
-//     //     Item_Id,
-//     //     Primary_Unit,
-//     //     Secondary_Unit,
-//     //     Conversion_Rate,
-//     //     created_at
-//     //   FROM item_unit_conversions
-//     //   ORDER BY created_at DESC, id DESC
-//     //   `
-//     // );
-//     const [unitConversions] = await connection.query(
-//       `
-//       SELECT
-//         id,
-
-//         Primary_Unit,
-//         Secondary_Unit,
-//         Conversion_Rate,
-//         created_at
-//       FROM item_unit_conversions
-//       ORDER BY created_at DESC, id DESC
-//       `
-//     );
-
-//     // =========================================================
-//     // 6. ITEMS USED IN TRANSACTIONS
-//     //
-//     // Needed for Can_Edit_Units
-//     //
-//     // If an item already has transactions and both
-//     // Primary + Secondary units exist, don't allow
-//     // changing the unit configuration.
-//     // =========================================================
-
-//     // const [usedItems] = await connection.query(
-//     //   `
-//     //   SELECT DISTINCT Item_Id
-//     //   FROM (
-//     //     SELECT Item_Id
-//     //     FROM add_purchase_items
-
-//     //     UNION
-
-//     //     SELECT Item_Id
-//     //     FROM add_sale_items
-
-//     //     UNION
-
-//     //     SELECT Item_Id
-//     //     FROM purchase_return_items
-
-//     //     UNION
-
-//     //     SELECT Item_Id
-//     //     FROM sale_return_items
-//     //   ) t
-//     //   `
-//     // );
-//     const [usedUnitsRows] = await connection.query(`
-//   SELECT Item_Id, Selected_Unit
-//   FROM add_purchase_items
-//   WHERE Selected_Unit IS NOT NULL
-//     AND TRIM(Selected_Unit) <> ''
-
-//   UNION
-
-//   SELECT Item_Id, Selected_Unit
-//   FROM add_sale_items
-//   WHERE Selected_Unit IS NOT NULL
-//     AND TRIM(Selected_Unit) <> ''
-
-//   UNION
-
-//   SELECT Item_Id, Selected_Unit
-//   FROM purchase_return_items
-//   WHERE Selected_Unit IS NOT NULL
-//     AND TRIM(Selected_Unit) <> ''
-
-//   UNION
-
-//   SELECT Item_Id, Selected_Unit
-//   FROM sale_return_items
-//   WHERE Selected_Unit IS NOT NULL
-//     AND TRIM(Selected_Unit) <> ''
-// `);
-
-//     // const usedItemSet = new Set(
-//     //   usedItems.map((row) => row.Item_Id)
-//     // );
-//     const usedUnitsByItem = {};
-
-//     usedUnitsRows.forEach((row) => {
-//       if (!usedUnitsByItem[row.Item_Id]) {
-//         usedUnitsByItem[row.Item_Id] = new Set();
-//       }
-
-//       usedUnitsByItem[row.Item_Id].add(
-//         row.Selected_Unit.trim()
-//       );
-//     });
-
-//     // =========================================================
-//     // 7. LATEST PURCHASE PRICE + TAX
-//     //
-//     // purchaseItems are already ordered DESC,
-//     // so first occurrence is latest.
-//     // =========================================================
-
-//     const latestPurchasePrice = {};
-//     const latestTaxType = {};
-
-//     purchaseItems.forEach((row) => {
-//       if (latestPurchasePrice[row.Item_Id] === undefined) {
-//         latestPurchasePrice[row.Item_Id] =
-//           row.Purchase_Price;
-
-//         latestTaxType[row.Item_Id] =
-//           row.Tax_Type;
-//       }
-//     });
-
-//     // =========================================================
-//     // 8. LATEST SALE PRICE
-//     // =========================================================
-
-//     const latestSalePrice = {};
-
-//     salesItems.forEach((row) => {
-//       if (latestSalePrice[row.Item_Id] === undefined) {
-//         latestSalePrice[row.Item_Id] =
-//           row.Sale_Price;
-//       }
-//     });
-
-//     // =========================================================
-//     // 9. GROUP CONVERSION HISTORY BY ITEM
-//     // =========================================================
-
-//     const conversionsByItem = {};
-
-//     unitConversions.forEach((conversion) => {
-//       if (!conversionsByItem[conversion.Item_Id]) {
-//         conversionsByItem[conversion.Item_Id] = [];
-//       }
-
-//       conversionsByItem[conversion.Item_Id].push({
-//         id: conversion.id,
-
-//         Primary_Unit: conversion.Primary_Unit,
-
-//         Secondary_Unit: conversion.Secondary_Unit,
-
-//         Conversion_Rate:
-//           conversion.Conversion_Rate !== null
-//             ? Number(conversion.Conversion_Rate)
-//             : null,
-
-//         created_at:
-//           conversion.created_at,
-//       });
-//     });
-
-//     // =========================================================
-//     // 10. UNIT MASTER
-//     //
-//     // Used to show unit name + shorthand
-//     // =========================================================
-
-//     // const [unitMaster] = await connection.query(
-//     //   `
-//     //   SELECT
-//     //     Unit_Name,
-//     //     Unit_Shorthand
-//     //   FROM units
-//     //   `
-//     // );
-
-//     // const unitLookup = {};
-
-//     // unitMaster.forEach((unit) => {
-//     //   unitLookup[unit.Unit_Shorthand] =
-//     //     unit.Unit_Name;
-//     // });
-
-
-//   //   const [[{ totalItems }]] = await db.query(
-//   //     `
-//   // SELECT COUNT(*) AS totalItems
-//   // FROM add_item
-//   // ${whereSQL}
-//   // `,
-//   //     params
-//   //   );
-//   const [[{ totalItems }]] = await connection.query(
-//   `
-//   SELECT COUNT(*) AS totalItems
-//   FROM add_item ai
-//   ${whereSQL}
-//   `,
-//   params
-// );
-
-//   //   const [rows] = await db.query(
-//   //     `
-//   // SELECT *
-//   // FROM add_item
-//   // ${whereSQL}
-//   // ORDER BY id DESC
-//   // LIMIT ?
-//   // `,
-//   //     [...params, limit + 1]
-//   //   );
-//   const [rows]= await db.query(
-//     `SELECT
-//   ai.*,
-
-//   pu.Unit_Name      AS Primary_Unit_Name,
-//   pu.Unit_Shorthand AS Primary_Unit_Shorthand,
-
-//   su.Unit_Name      AS Secondary_Unit_Name,
-//   su.Unit_Shorthand AS Secondary_Unit_Shorthand
-
-// FROM add_item ai
-
-// LEFT JOIN units pu
-//   ON ai.Primary_Unit_Id = pu.id
-
-// LEFT JOIN units su
-//   ON ai.Secondary_Unit_Id = su.id
-
-// ${whereSQL}
-
-// ORDER BY ai.id DESC
-// LIMIT ?`
-//     ,
-//     [...params, limit + 1]
-//   )
-
-//     const hasMore = rows.length > limit;
-//     const pageItems = hasMore ? rows.slice(0, limit) : rows;
-
-//     // const result = pageItems.map((item) => {
-
-//     //   // -------------------------------------------------------
-//     //   // CURRENT AVAILABLE UNITS
-//     //   //
-//     //   // Only current item master units.
-//     //   // Historical conversions are kept separately.
-//     //   // -------------------------------------------------------
-
-//     //   const availableUnits = [];
-
-//     //   // PRIMARY UNIT
-//     //   if (item.Primary_Unit) {
-//     //     availableUnits.push({
-//     //       Unit_Shorthand:
-//     //         item.Primary_Unit,
-
-//     //       Unit_Name:
-//     //         unitLookup[item.Primary_Unit] ||
-//     //         item.Primary_Unit,
-//     //     });
-//     //   }
-
-//     //   // SECONDARY UNIT
-//     //   if (
-//     //     item.Secondary_Unit &&
-//     //     item.Secondary_Unit !== item.Primary_Unit
-//     //   ) {
-//     //     availableUnits.push({
-//     //       Unit_Shorthand:
-//     //         item.Secondary_Unit,
-
-//     //       Unit_Name:
-//     //         unitLookup[item.Secondary_Unit] ||
-//     //         item.Secondary_Unit,
-//     //     });
-//     //   }
-
-//     //   // =======================================================
-//     //   // UNIT USAGE / EDIT PERMISSION
-//     //   // =======================================================
-
-//     //   // const hasTransactions =usedItemSet.has(item.Item_Id);
-
-
-
-
-//     //   const usedUnits =
-//     //     usedUnitsByItem[item.Item_Id] || new Set();
-
-//     //   const primaryUsed =
-//     //     item.Primary_Unit
-//     //       ? usedUnits.has(item.Primary_Unit)
-//     //       : false;
-
-//     //   const secondaryUsed =
-//     //     item.Secondary_Unit
-//     //       ? usedUnits.has(item.Secondary_Unit)
-//     //       : false;
-
-//     //   //    const canEditUnits =
-//     //   // !item.Secondary_Unit
-//     //   //   ? true
-//     //   //   : !primaryUsed;
-//     //   const canEditUnits = {
-//     //     Primary: !primaryUsed,
-
-//     //     // If there is no secondary yet, it can be added.
-//     //     // If secondary exists, it can only be changed if it has NOT been used.
-//     //     Secondary: !secondaryUsed,
-//     //   };
-
-//     //   // -------------------------------------------------------
-//     //   // RETURN ITEM
-//     //   // -------------------------------------------------------
-
-//     //   return {
-//     //     ...item,
-
-//     //     // Latest transaction information
-//     //     Purchase_Price:
-//     //       latestPurchasePrice[item.Item_Id] ?? 0,
-
-//     //     Tax_Type:
-//     //       latestTaxType[item.Item_Id] ?? null,
-
-//     //     Sale_Price:
-//     //       latestSalePrice[item.Item_Id] ?? 0,
-
-//     //     // Current configured units
-//     //     Available_Units: availableUnits,
-
-//     //     // Historical conversion records
-//     //     unitConversions:
-//     //       conversionsByItem[item.Item_Id] || [],
-
-//     //     // Unit editing permission
-//     //     Can_Edit_Units:
-//     //       canEditUnits,
-
-//     //     // Numeric values
-//     //     Conversion_Rate:
-//     //       item.Conversion_Rate !== null
-//     //         ? Number(item.Conversion_Rate)
-//     //         : null,
-
-//     //     Stock_Quantity:
-//     //       Number(item.Stock_Quantity || 0),
-
-//     //     Opening_Quantity:
-//     //       item.Opening_Quantity !== null
-//     //         ? Number(item.Opening_Quantity)
-//     //         : null,
-
-//     //     At_Price:
-//     //       item.At_Price !== null
-//     //         ? Number(item.At_Price)
-//     //         : null,
-
-//     //     Min_Stock:
-//     //       item.Min_Stock !== null
-//     //         ? Number(item.Min_Stock)
-//     //         : null,
-//     //   };
-//     // });
-
-//     // =========================================================
-//     // 12. RESPONSE
-//     // =========================================================
-
-// const result = pageItems.map((item) => {
-//   // =======================================================
-//   // AVAILABLE UNITS
-//   // =======================================================
-
-//   const availableUnits = [];
-
-//   if (item.Primary_Unit_Id) {
-//     availableUnits.push({
-//       Unit_Id: item.Primary_Unit_Id,
-//       Unit_Shorthand: item.Primary_Unit_Shorthand,
-//       Unit_Name: item.Primary_Unit_Name,
-//     });
-//   }
-
-//   if (
-//     item.Secondary_Unit_Id &&
-//     item.Secondary_Unit_Id !== item.Primary_Unit_Id
-//   ) {
-//     availableUnits.push({
-//       Unit_Id: item.Secondary_Unit_Id,
-//       Unit_Shorthand: item.Secondary_Unit_Shorthand,
-//       Unit_Name: item.Secondary_Unit_Name,
-//     });
-//   }
-
-//   // =======================================================
-//   // UNIT USAGE / EDIT PERMISSION
-//   // =======================================================
-
-//   const usedUnits =
-//     usedUnitsByItem[item.Item_Id] || new Set();
-
-//   const primaryUsed =
-//     item.Primary_Unit_Shorthand
-//       ? usedUnits.has(item.Primary_Unit_Shorthand)
-//       : false;
-
-//   const secondaryUsed =
-//     item.Secondary_Unit_Shorthand
-//       ? usedUnits.has(item.Secondary_Unit_Shorthand)
-//       : false;
-
-//   const canEditUnits = {
-//     Primary: !primaryUsed,
-//     Secondary: !secondaryUsed,
-//   };
-
-//   // =======================================================
-//   // RETURN ITEM
-//   // =======================================================
-
-//   return {
-//     ...item,
-
-//     Purchase_Price:
-//       latestPurchasePrice[item.Item_Id] ?? 0,
-
-//     Tax_Type:
-//       latestTaxType[item.Item_Id] ?? null,
-
-//     Sale_Price:
-//       latestSalePrice[item.Item_Id] ?? 0,
-
-//     Available_Units: availableUnits,
-
-//     unitConversions:
-//       conversionsByItem[item.Item_Id] || [],
-
-//     Can_Edit_Units: canEditUnits,
-
-//     Conversion_Rate:
-//       item.Conversion_Rate !== null
-//         ? Number(item.Conversion_Rate)
-//         : null,
-
-//     Stock_Quantity:
-//       Number(item.Stock_Quantity || 0),
-
-//     Opening_Quantity:
-//       item.Opening_Quantity !== null
-//         ? Number(item.Opening_Quantity)
-//         : null,
-
-//     At_Price:
-//       item.At_Price !== null
-//         ? Number(item.At_Price)
-//         : null,
-
-//     Min_Stock:
-//       item.Min_Stock !== null
-//         ? Number(item.Min_Stock)
-//         : null,
-//   };
-// });
-//     return res.status(200).json({
-//       success: true,
-//       totalItems,
-//       //totalItems: result.length,
-
-//       items: result,
-//       hasMore,
-//       nextCursor: hasMore ? pageItems[pageItems.length - 1].id : null,
-//     });
-
-//   } catch (err) {
-
-//     console.error(
-//       "❌ Error fetching items for ledger:",
-//       err
-//     );
-
-//     next(err);
-
-//   } finally {
-
-//     if (connection) {
-//       connection.release();
-//     }
-//   }
-// };
 const getAllItemsForLedger = async (req, res, next) => {
   let connection;
 
@@ -6015,44 +5014,6 @@ const getAllItemsForLedger = async (req, res, next) => {
         ? `WHERE ${whereParts.join(" AND ")}`
         : "";
 
-    // =========================================================
-    // 2. PURCHASE HISTORY
-    // =========================================================
-    //
-    // Used to get latest purchase price + tax type
-    //
-    // =========================================================
-
-    // const [purchaseItems] = await connection.query(
-    //   `
-    //   SELECT
-    //     Item_Id,
-    //     Purchase_Price,
-    //     Tax_Type,
-    //     created_at
-    //   FROM add_purchase_items
-    //   ORDER BY created_at DESC
-    //   `
-    // );
-
-    // =========================================================
-    // 3. SALES HISTORY
-    // =========================================================
-    //
-    // Used to get latest sale price
-    //
-    // =========================================================
-
-    // const [salesItems] = await connection.query(
-    //   `
-    //   SELECT
-    //     Item_Id,
-    //     Sale_Price,
-    //     created_at
-    //   FROM add_sale_items
-    //   ORDER BY created_at DESC
-    //   `
-    // );
 
     // =========================================================
     // 4. UNIT CONVERSION HISTORY
@@ -6133,39 +5094,6 @@ const getAllItemsForLedger = async (req, res, next) => {
       );
     });
 
-    // =========================================================
-    // 6. LATEST PURCHASE PRICE + TAX
-    // =========================================================
-
-    // const latestPurchasePrice = {};
-    // const latestTaxType = {};
-
-    // purchaseItems.forEach((row) => {
-    //   if (
-    //     latestPurchasePrice[row.Item_Id] === undefined
-    //   ) {
-    //     latestPurchasePrice[row.Item_Id] =
-    //       row.Purchase_Price;
-
-    //     latestTaxType[row.Item_Id] =
-    //       row.Tax_Type;
-    //   }
-    // });
-
-    // // =========================================================
-    // // 7. LATEST SALE PRICE
-    // // =========================================================
-
-    // const latestSalePrice = {};
-
-    // salesItems.forEach((row) => {
-    //   if (
-    //     latestSalePrice[row.Item_Id] === undefined
-    //   ) {
-    //     latestSalePrice[row.Item_Id] =
-    //       row.Sale_Price;
-    //   }
-    // });
 
     // =========================================================
     // 8. GROUP CONVERSION HISTORY BY ITEM
@@ -6232,77 +5160,7 @@ const getAllItemsForLedger = async (req, res, next) => {
     // =========================================================
     // 10. GET ITEMS
     // =========================================================
-    //
-    // IMPORTANT:
-    // We are keeping ai.* so the existing response structure
-    // does not break.
-    //
-    // But unit display names/shorthands are now obtained
-    // from units using the *_Unit_Id columns.
-    //
-    // =========================================================
 
-    //    const [rows] = await connection.query(
-    //   `
-    //   SELECT
-    //     ai.id,
-    //     ai.Item_Id,
-    //     ai.Item_Type,
-    //     ai.Item_Name,
-    //     ai.Item_HSN,
-
-    //     -- CURRENT UNIT VALUES FROM units TABLE
-    //     iu.Unit_Shorthand AS Item_Unit,
-    //     ai.Item_Unit_Id,
-
-    //     pu.Unit_Shorthand AS Primary_Unit,
-    //     ai.Primary_Unit_Id,
-
-    //     su.Unit_Shorthand AS Secondary_Unit,
-    //     ai.Secondary_Unit_Id,
-
-    //     ai.Conversion_Rate,
-    //     ai.Item_Category,
-    //     ai.Sale_Price,
-    //     ai.Purchase_Price,
-    //     ai.Stock_Quantity,
-    //     ai.Opening_Quantity,
-    //     ai.At_Price,
-    //     ai.As_Of_Date,
-    //     ai.Min_Stock,
-    //     ai.Location,
-    //     ai.created_at,
-    //     ai.updated_at,
-
-    //     -- OPTIONAL: names from units master
-    //     iu.Unit_Name AS Item_Unit_Name,
-    //     pu.Unit_Name AS Primary_Unit_Name,
-    //     su.Unit_Name AS Secondary_Unit_Name,
-
-    //     -- Keep shorthand fields if your frontend uses them
-    //     iu.Unit_Shorthand AS Item_Unit_Shorthand,
-    //     pu.Unit_Shorthand AS Primary_Unit_Shorthand,
-    //     su.Unit_Shorthand AS Secondary_Unit_Shorthand
-
-    //   FROM add_item ai
-
-    //   LEFT JOIN units iu
-    //     ON ai.Item_Unit_Id = iu.id
-
-    //   LEFT JOIN units pu
-    //     ON ai.Primary_Unit_Id = pu.id
-
-    //   LEFT JOIN units su
-    //     ON ai.Secondary_Unit_Id = su.id
-
-    //   ${whereSQL}
-
-    //   ORDER BY ai.id DESC
-
-    //   LIMIT ?
-    //   `,
-    //   [...params, limit + 1]
-    // );
     const [rows] = await connection.query(
       `
   SELECT 
@@ -6310,7 +5168,9 @@ const getAllItemsForLedger = async (req, res, next) => {
     ai.Item_Id, 
     ai.Item_Type, 
     ai.Item_Name, 
-    ai.Item_HSN, 
+    ai.Item_HSN,
+    ai.Item_Purity,
+    ai.Item_Image, 
 
     -- CURRENT UNIT VALUES FROM units TABLE 
     iu.Unit_Shorthand AS Item_Unit, 
@@ -6507,19 +5367,6 @@ const getAllItemsForLedger = async (req, res, next) => {
         // Latest transaction information
         // -----------------------------------------------------
 
-        // Purchase_Price:
-        //   latestPurchasePrice[item.Item_Id] ?? 0,
-
-        // Tax_Type:
-        //   latestTaxType[item.Item_Id] ?? null,
-
-        // Sale_Price:
-        //   latestSalePrice[item.Item_Id] ?? 0,
-        //     Purchase_Price:
-        // item.Purchase_Price !== null &&
-        // item.Purchase_Price !== undefined
-        //   ? Number(item.Purchase_Price)
-        //   : (latestPurchasePrice[item.Item_Id] ?? 0),
         Purchase_Price:
           item.Purchase_Price !== null
             ? Number(item.Purchase_Price)
@@ -6530,14 +5377,6 @@ const getAllItemsForLedger = async (req, res, next) => {
             ? Number(item.Sale_Price)
             : 0,
 
-        // Tax_Type:
-        //   latestTaxType[item.Item_Id] ?? null,
-
-        // Sale_Price:
-        //   item.Sale_Price !== null &&
-        //   item.Sale_Price !== undefined
-        //     ? Number(item.Sale_Price)
-        //     : (latestSalePrice[item.Item_Id] ?? 0),
         // -----------------------------------------------------
         // NEW PRICING FIELDS
         // -----------------------------------------------------
@@ -6790,6 +5629,432 @@ const getItemByCode = async (req, res, next) => {
     next(err);
   }
 };
+
+// const getItemBills = async (req, res, next) => {
+//   let connection;
+
+//   try {
+//     connection = await db.getConnection();
+
+//     const { Item_Id } = req.params;
+
+//     const {
+//       cursor = null,
+//       search = "",
+//       date = "",
+//     } = req.query;
+
+//     //const limit = 10;
+//     const limit = Math.min(parseInt(req.query.limit, 10) || 10, 200);
+
+//     // =========================================================
+//     // 1. VALIDATE ITEM
+//     // =========================================================
+
+//     if (!Item_Id) {
+//       return res.status(400).json({
+//         success: false,
+//         message: "Item ID is required.",
+//       });
+//     }
+
+//     // =========================================================
+//     // 2. ITEM DETAILS
+//     // =========================================================
+
+//     const [[item]] = await connection.query(
+//       `
+//   SELECT
+//     i.id,
+//     i.Item_Id,
+//     i.Item_Type,
+//     i.Item_Name,
+//     i.Item_HSN,
+//     i.Item_Category,
+
+//     iu.Unit_Shorthand AS Item_Unit,
+//     cpu.Unit_Shorthand AS Primary_Unit,
+//     csu.Unit_Shorthand AS Secondary_Unit,
+
+//     i.Conversion_Rate,
+//     i.Sale_Price,
+//     i.Purchase_Price,
+//     i.Stock_Quantity
+
+//   FROM add_item i
+
+//   LEFT JOIN units iu
+//     ON i.Item_Unit_Id = iu.id
+
+//   LEFT JOIN units cpu
+//     ON i.Primary_Unit_Id = cpu.id
+
+//   LEFT JOIN units csu
+//     ON i.Secondary_Unit_Id = csu.id
+
+//   WHERE i.Item_Id = ?
+//   LIMIT 1
+//   `,
+//       [Item_Id]
+//     );
+
+//     if (!item) {
+//       return res.status(404).json({
+//         success: false,
+//         message: "Item not found.",
+//       });
+//     }
+
+
+//     const where = [`il.Item_Id = ?`];
+//     const params = [Item_Id];
+
+//     if (search?.trim()) {
+//       const like = `%${search.trim().toLowerCase()}%`;
+
+//       where.push(`(
+//     LOWER(COALESCE(il.Bill_Number, '')) LIKE ?
+//     OR LOWER(COALESCE(il.Party_Name, '')) LIKE ?
+//     OR LOWER(COALESCE(il.Txn_Type, '')) LIKE ?
+//     OR CAST(COALESCE(il.Quantity, 0) AS CHAR) LIKE ?
+//     OR CAST(COALESCE(il.Rate, 0) AS CHAR) LIKE ?
+//     OR DATE_FORMAT(il.Txn_Date, '%d/%m/%Y') LIKE ?
+//   )`);
+
+//       params.push(
+//         like,
+//         like,
+//         like,
+//         like,
+//         like,
+//         like
+//       );
+//     }
+
+//     if (date) {
+//       where.push(`DATE(il.Txn_Date) = ?`);
+//       params.push(date);
+//     }
+
+//     if (cursor) {
+//       try {
+//         const decoded = JSON.parse(
+//           Buffer.from(cursor, "base64").toString("utf8")
+//         );
+
+//         if (!decoded.date || !decoded.id) {
+//           return res.status(400).json({
+//             success: false,
+//             message: "Invalid cursor."
+//           });
+//         }
+
+//         where.push(`(
+//       il.Txn_Date < ?
+//       OR (il.Txn_Date = ? AND il.id < ?)
+//     )`);
+
+//         params.push(
+//           decoded.date,
+//           decoded.date,
+//           Number(decoded.id)
+//         );
+
+//       } catch {
+//         return res.status(400).json({
+//           success: false,
+//           message: "Invalid cursor."
+//         });
+//       }
+//     }
+
+//     const [rows] = await connection.query(
+//       `
+//   SELECT
+//     il.id AS Ledger_Id,
+//     il.Item_Id,
+//     il.Txn_Type,
+//     il.Direction,
+//     il.Source_Id,
+//     il.Bill_Id,
+//     il.Bill_Number,
+//     il.Party_Name,
+//     il.Quantity,
+//     il.Free_Quantity,
+
+//     u.Unit_Shorthand AS Selected_Unit,
+
+//     il.Rate,
+//     il.Running_Stock,
+//     il.Txn_Date,
+//      DATE_FORMAT(il.Txn_Date, '%Y-%m-%d %H:%i:%s') AS Txn_Date_Raw
+
+//   FROM item_ledger il
+
+//   LEFT JOIN units u
+//     ON u.id = il.Selected_Unit_Id
+
+//   WHERE ${where.join(" AND ")}
+
+//   ORDER BY il.Txn_Date DESC, il.id DESC
+
+//   LIMIT ?
+//   `,
+//       [...params, limit + 1]
+//     );
+
+//     const hasMore = rows.length > limit;
+//     const transactions = hasMore ? rows.slice(0, limit) : rows;
+//     // =========================================================
+//     // 5A. GET STOCK ADJUSTMENT DETAILS
+//     // =========================================================
+
+//     const adjustmentSourceIds = transactions
+//       .filter(
+//         (r) =>
+//           (
+//             r.Txn_Type === "Add_Adjustment" ||
+//             r.Txn_Type === "Reduce_Adjustment"
+//           ) &&
+//           r.Source_Id
+//       )
+//       .map((r) => r.Source_Id);
+
+//     const adjustmentMap = new Map();
+
+//     if (adjustmentSourceIds.length > 0) {
+//       const [adjustmentRows] = await connection.query(
+//         `
+//     SELECT
+//       id,
+//       Item_Id,
+//       At_Price,
+//       Details,
+//         Selected_Unit,
+//       Adjustment_Date
+//     FROM item_stock_adjustments
+//     WHERE id IN (?)
+//       AND Item_Id = ?
+//     `,
+//         [
+//           adjustmentSourceIds,
+//           Item_Id,
+//         ]
+//       );
+
+//       adjustmentRows.forEach((row) => {
+//         adjustmentMap.set(row.id, row);
+//       });
+//     }
+//     // =========================================================
+//     // 6. RESOLVE RETURN Bill_Id
+//     //
+//     // For Purchase_Return and Sale_Return:
+//     //   Bill_Id is NULL in item_ledger.
+//     //   Source_Id → purchase_return_items.id
+//     //             → sale_return_items.id
+//     //
+//     //   Join through item table to get the return header id.
+//     //   Return header id is what frontend uses to navigate
+//     //   to /purchase/return/edit/:id or /sale/return/edit/:id
+//     //
+//     // For Purchase and Sale:
+//     //   Bill_Id already holds e.g. "PUR001" / "SAL001" — no join needed.
+//     // =========================================================
+
+//     const purchaseReturnSourceIds = transactions
+//       .filter((r) => r.Txn_Type === "Purchase_Return" && r.Source_Id)
+//       .map((r) => r.Source_Id);
+
+//     const saleReturnSourceIds = transactions
+//       .filter((r) => r.Txn_Type === "Sale_Return" && r.Source_Id)
+//       .map((r) => r.Source_Id);
+
+//     /* Maps: source_id → return header numeric id */
+//     const purchaseReturnMap = new Map();
+//     const saleReturnMap = new Map();
+
+//     if (purchaseReturnSourceIds.length > 0) {
+//       const [prRows] = await connection.query(
+//         `SELECT
+//            pri.id                 AS source_id,
+//            pri.Purchase_Return_Id AS return_header_id
+//          FROM purchase_return_items pri
+//          WHERE pri.id IN (?)`,
+//         [purchaseReturnSourceIds]
+//       );
+//       prRows.forEach((r) =>
+//         purchaseReturnMap.set(r.source_id, r.return_header_id)
+//       );
+//     }
+
+//     if (saleReturnSourceIds.length > 0) {
+//       const [srRows] = await connection.query(
+//         `SELECT
+//            sri.id             AS source_id,
+//            sri.Sale_Return_Id AS return_header_id
+//          FROM sale_return_items sri
+//          WHERE sri.id IN (?)`,
+//         [saleReturnSourceIds]
+//       );
+//       srRows.forEach((r) =>
+//         saleReturnMap.set(r.source_id, r.return_header_id)
+//       );
+//     }
+
+//     // =========================================================
+//     // 7. NEXT CURSOR
+//     // =========================================================
+
+//     let nextCursor = null;
+
+//     if (hasMore && transactions.length > 0) {
+//       const last = transactions[transactions.length - 1];
+//       nextCursor = Buffer.from(
+//         JSON.stringify({ date: last.Txn_Date_Raw, id: last.Ledger_Id })
+//       ).toString("base64");
+//     }
+
+//     // =========================================================
+//     // 8. RESPONSE
+//     //
+//     // Resolved_Bill_Id rules:
+//     //
+//     //   Purchase      → Bill_Id  (e.g. "PUR001")
+//     //   Sale          → Bill_Id  (e.g. "SAL001")
+//     //   Purchase_Return → purchase_return.id  (numeric, e.g. 3)
+//     //   Sale_Return     → sale_return.id      (numeric, e.g. 7)
+//     //
+//     // Frontend uses Resolved_Bill_Id to build its nav link.
+//     // =========================================================
+//     const isService = item.Item_Type === "Service";
+
+//     const filteredTransactions = isService
+//       ? transactions.filter(
+//         (row) =>
+//           ![
+//             "Opening_Stock",
+//             "Add_Adjustment",
+//             "Reduce_Adjustment",
+//           ].includes(row.Txn_Type)
+//       )
+//       : transactions;
+
+//     return res.status(200).json({
+//       success: true,
+
+//       item: {
+//         ...item,
+
+//         Conversion_Rate:
+//           item.Conversion_Rate !== null
+//             ? Number(item.Conversion_Rate)
+//             : null,
+
+//         ...(isService
+//           ? {
+//             Purchase_Price: null,
+//             Stock_Quantity: null,
+//             Opening_Quantity: null,
+//             At_Price: null,
+//             Min_Stock: null,
+//             Location: null,
+//             As_Of_Date: null,
+//           }
+//           : {
+//             Purchase_Price:
+//               item.Purchase_Price !== null ? Number(item.Purchase_Price) : null,
+
+//             Stock_Quantity: Number(item.Stock_Quantity || 0),
+//           }),
+//       },
+
+//       transactions: filteredTransactions.map((row) => {
+//         let resolvedBillId = row.Bill_Id;
+
+//         if (
+//           row.Txn_Type === "Purchase_Return" &&
+//           row.Source_Id
+//         ) {
+//           resolvedBillId =
+//             purchaseReturnMap.get(row.Source_Id) ??
+//             null;
+
+//         } else if (
+//           row.Txn_Type === "Sale_Return" &&
+//           row.Source_Id
+//         ) {
+//           resolvedBillId =
+//             saleReturnMap.get(row.Source_Id) ??
+//             null;
+//         }
+
+//         const adjustment =
+//           row.Txn_Type === "Add_Adjustment" ||
+//             row.Txn_Type === "Reduce_Adjustment"
+//             ? adjustmentMap.get(row.Source_Id)
+//             : null;
+
+//         return {
+//           Ledger_Id: row.Ledger_Id,
+//           Item_Id: row.Item_Id,
+//           Txn_Type: row.Txn_Type,
+//           Direction: row.Direction,
+//           Source_Id: row.Source_Id,
+//           Selected_Unit:
+//             adjustment?.Selected_Unit ??
+//             row.Selected_Unit ??
+//             null,
+//           //Selected_Unit: row.Selected_Unit,
+
+//           Document_Id: resolvedBillId,
+
+//           Number: row.Bill_Number,
+//           Party_Name: row.Party_Name,
+
+//           Quantity: Number(row.Quantity || 0),
+
+//           Free_Quantity: Number(row.Free_Quantity) > 0 ? Number(row.Free_Quantity) : null,
+
+//           Rate:
+//             row.Rate !== null
+//               ? Number(row.Rate)
+//               : null,
+
+//           At_Price:
+//             adjustment?.At_Price !== null &&
+//               adjustment?.At_Price !== undefined
+//               ? Number(adjustment.At_Price)
+//               : null,
+
+//           Details:
+//             adjustment?.Details ?? null,
+
+//           Adjustment_Date:
+//             formatDateOnly(
+//               adjustment?.Adjustment_Date
+//             ) ?? null,
+
+//           Running_Stock:
+//             isService
+//               ? null
+//               : Number(row.Running_Stock || 0),
+
+//           Txn_Date: row.Txn_Date,
+//         };
+//       }),
+
+//       nextCursor,
+//       hasMore,
+//     });
+
+//   } catch (err) {
+//     console.error("❌ Error fetching item bills:", err);
+//     next(err);
+//   } finally {
+//     if (connection) connection.release();
+//   }
+// };
 const getItemBills = async (req, res, next) => {
   let connection;
 
@@ -6822,26 +6087,6 @@ const getItemBills = async (req, res, next) => {
     // 2. ITEM DETAILS
     // =========================================================
 
-    // const [[item]] = await connection.query(
-    //   `SELECT
-    //   id,
-    //      Item_Id,
-    //        Item_Type,
-    //      Item_Name,
-    //      Item_HSN,
-    //      Item_Category,
-    //      Item_Unit,
-    //      Primary_Unit,
-    //      Secondary_Unit,
-    //      Conversion_Rate,
-    //      Sale_Price,
-    //      Purchase_Price,
-    //      Stock_Quantity
-    //    FROM add_item
-    //    WHERE Item_Id = ?
-    //    LIMIT 1`,
-    //   [Item_Id]
-    // );
     const [[item]] = await connection.query(
       `
   SELECT
@@ -6885,119 +6130,6 @@ const getItemBills = async (req, res, next) => {
       });
     }
 
-    // =========================================================
-    // 3. BUILD LEDGER FILTER
-    // =========================================================
-
-    //     const where = [`Item_Id = ?`];
-    //     const params = [Item_Id];
-
-
-    //     if (search?.trim()) {
-    //       const like = `%${search.trim().toLowerCase()}%`;
-
-    //       where.push(`(
-    //     LOWER(COALESCE(Bill_Number, '')) LIKE ?
-    //     OR LOWER(COALESCE(Party_Name, '')) LIKE ?
-    //     OR LOWER(COALESCE(Txn_Type, '')) LIKE ?
-    //     OR CAST(COALESCE(Quantity, 0) AS CHAR) LIKE ?
-    //     OR CAST(COALESCE(Rate, 0) AS CHAR) LIKE ?
-    //     OR DATE_FORMAT(Txn_Date, '%d/%m/%Y') LIKE ?
-    //   )`);
-
-    //       params.push(
-    //         like,
-    //         like,
-    //         like,
-    //         like,
-    //         like,
-    //         like
-    //       );
-    //     }
-
-
-    //     if (date) {
-    //       where.push(`DATE(Txn_Date) = ?`);
-    //       params.push(date);
-    //     }
-
-    //     // =========================================================
-    //     // 4. CURSOR
-    //     // =========================================================
-
-    //     if (cursor) {
-    //       try {
-    //         const decoded = JSON.parse(
-    //           Buffer.from(cursor, "base64").toString("utf8")
-    //         );
-
-    //         if (!decoded.date || !decoded.id) {
-    //           return res.status(400).json({ success: false, message: "Invalid cursor." });
-    //         }
-
-    //         where.push(`(
-    //           Txn_Date < ?
-    //           OR (Txn_Date = ? AND id < ?)
-    //         )`);
-    //         params.push(decoded.date, decoded.date, Number(decoded.id));
-
-    //       } catch {
-    //         return res.status(400).json({ success: false, message: "Invalid cursor." });
-    //       }
-    //     }
-
-    //     // =========================================================
-    //     // 5. FETCH LIMIT + 1
-    //     // =========================================================
-
-    //     // const [rows] = await connection.query(
-    //     //   `SELECT
-    //     //      id          AS Ledger_Id,
-    //     //      Item_Id,
-    //     //      Txn_Type,
-    //     //      Direction,
-    //     //      Source_Id,
-    //     //      Bill_Id,
-    //     //      Bill_Number,
-    //     //      Party_Name,
-    //     //      Quantity,
-    //     //      Selected_Unit,
-    //     //      Rate,
-    //     //      Running_Stock,
-    //     //      Txn_Date
-    //     //    FROM item_ledger
-    //     //    WHERE ${where.join(" AND ")}
-    //     //    ORDER BY Txn_Date DESC, id DESC
-    //     //    LIMIT ?`,
-    //     //   [...params, limit + 1]
-    //     // );
-    //     const [rows] = await connection.query(
-    //   `
-    //   SELECT
-    //     il.id AS Ledger_Id,
-    //     il.Item_Id,
-    //     il.Txn_Type,
-    //     il.Direction,
-    //     il.Source_Id,
-    //     il.Bill_Id,
-    //     il.Bill_Number,
-    //     il.Party_Name,
-    //     il.Quantity,
-    //     u.Unit_Shorthand AS Selected_Unit,
-    //     il.Rate,
-    //     il.Running_Stock,
-    //     il.Txn_Date
-    //   FROM item_ledger il
-
-    //   LEFT JOIN units u
-    //     ON u.id = il.Selected_Unit_Id
-
-    //   WHERE ${where.map(condition => `il.${condition}`).join(" AND ")}
-    //   ORDER BY il.Txn_Date DESC, il.id DESC
-    //   LIMIT ?
-    //   `,
-    //   [...params, limit + 1]
-    // );
 
     const where = [`il.Item_Id = ?`];
     const params = [Item_Id];
@@ -7201,18 +6333,12 @@ const getItemBills = async (req, res, next) => {
 
     let nextCursor = null;
 
-    // if (hasMore && transactions.length > 0) {
-    //   const last = transactions[transactions.length - 1];
-    //   nextCursor = Buffer.from(
-    //     JSON.stringify({ date: last.Txn_Date, id: last.Ledger_Id })
-    //   ).toString("base64");
-    // }
     if (hasMore && transactions.length > 0) {
-  const last = transactions[transactions.length - 1];
-  nextCursor = Buffer.from(
-    JSON.stringify({ date: last.Txn_Date_Raw, id: last.Ledger_Id })
-  ).toString("base64");
-}
+      const last = transactions[transactions.length - 1];
+      nextCursor = Buffer.from(
+        JSON.stringify({ date: last.Txn_Date_Raw, id: last.Ledger_Id })
+      ).toString("base64");
+    }
 
     // =========================================================
     // 8. RESPONSE
@@ -7312,8 +6438,8 @@ const getItemBills = async (req, res, next) => {
           Party_Name: row.Party_Name,
 
           Quantity: Number(row.Quantity || 0),
-          
-Free_Quantity:Number(row.Free_Quantity) > 0? Number(row.Free_Quantity): null,
+
+          Free_Quantity: Number(row.Free_Quantity) > 0 ? Number(row.Free_Quantity) : null,
 
           Rate:
             row.Rate !== null
@@ -7346,88 +6472,6 @@ Free_Quantity:Number(row.Free_Quantity) > 0? Number(row.Free_Quantity): null,
       nextCursor,
       hasMore,
     });
-    // const isService = item.Item_Type === "Service";
-    //     return res.status(200).json({
-    //       success: true,
-
-    //       // item: {
-    //       //   ...item,
-    //       //   Conversion_Rate: item.Conversion_Rate !== null ? Number(item.Conversion_Rate) : null,
-    //       //   Stock_Quantity: Number(item.Stock_Quantity || 0),
-    //       // },
-    //         item: {
-    //     ...item,
-
-    //     Conversion_Rate:
-    //       item.Conversion_Rate !== null? Number(item.Conversion_Rate): null,
-
-    //     ...(isService
-    //       ? {
-    //           Purchase_Price: null,
-    //           Stock_Quantity: null,
-    //           Opening_Quantity: null,
-    //           At_Price: null,
-    //           Min_Stock: null,
-    //           Location: null,
-    //           As_Of_Date: null,
-    //         }
-    //       : {
-    //           Purchase_Price:item.Purchase_Price !== null? Number(item.Purchase_Price): null,
-
-    //           Stock_Quantity:Number(item.Stock_Quantity || 0),
-    //         }),
-    //   },
-
-    //       transactions: transactions.map((row) => {
-    //         let resolvedBillId = row.Bill_Id; // Purchase / Sale — already correct
-
-    //         if (row.Txn_Type === "Purchase_Return" && row.Source_Id) {
-    //           resolvedBillId = purchaseReturnMap.get(row.Source_Id) ?? null;
-    //         } else if (row.Txn_Type === "Sale_Return" && row.Source_Id) {
-    //           resolvedBillId = saleReturnMap.get(row.Source_Id) ?? null;
-    //         }
-
-    //         const adjustment =
-    //           row.Txn_Type === "Add_Adjustment" ||
-    //             row.Txn_Type === "Reduce_Adjustment"
-    //             ? adjustmentMap.get(row.Source_Id)
-    //             : null;
-
-
-    //         return {
-    //           Ledger_Id: row.Ledger_Id,
-    //           Item_Id: row.Item_Id,
-    //           Txn_Type: row.Txn_Type,
-    //           Direction: row.Direction,
-    //           Source_Id: row.Source_Id,
-    //           Selected_Unit: row.Selected_Unit,
-    //           //Bill_Id: row.Bill_Id,
-    //           Document_Id: resolvedBillId, // SAL001 / PUR001 / numeric return header id
-
-    //           Number: row.Bill_Number,     // INV-001 / AEPL-001 / SR-001 / PR-001
-    //           Party_Name: row.Party_Name,
-    //           Quantity: Number(row.Quantity || 0),
-    //           Rate: row.Rate !== null ? Number(row.Rate) : null,
-    //           // ✅ ONLY populated for adjustments
-    //           At_Price:
-    //             adjustment?.At_Price !== null &&
-    //               adjustment?.At_Price !== undefined
-    //               ? Number(adjustment.At_Price)
-    //               : null,
-
-    //           // ✅ ONLY populated for adjustments
-    //           Details: adjustment?.Details ?? null,
-
-    //           // ✅ ONLY populated for adjustments
-    //           Adjustment_Date: formatDateOnly(adjustment?.Adjustment_Date) ?? null,
-    //           Running_Stock: Number(row.Running_Stock || 0),
-    //           Txn_Date: row.Txn_Date,
-    //         };
-    //       }),
-
-    //       nextCursor,
-    //       hasMore,
-    //     });
 
   } catch (err) {
     console.error("❌ Error fetching item bills:", err);
@@ -7437,198 +6481,7 @@ Free_Quantity:Number(row.Free_Quantity) > 0? Number(row.Free_Quantity): null,
   }
 };
 
-{/* add category */ }
-
-// const addCategory = async (req, res, next) => {
-//   let connection;
-
-//   try {
-//     connection = await db.getConnection();
-//     await connection.beginTransaction();
-
-//     const { Item_Category } = req.body;
-
-//     if (!Item_Category?.trim()) {
-//       await connection.rollback();
-//       return res.status(400).json({
-//         success: false,
-//         message: "Item Category is required",
-//       });
-//     }
-
-//     // Normalize category name
-//     const normalizedCategory = Item_Category.trim().replace(/\s+/g, " ");
-
-//     // Check duplicate (case-insensitive)
-//     const [existing] = await connection.query(
-//       `SELECT Category_Id
-//        FROM add_category
-//        WHERE LOWER(TRIM(Item_Category)) = ?`,
-//       [normalizedCategory.toLowerCase()]
-//     );
-
-//     if (existing.length > 0) {
-//       await connection.rollback();
-//       return res.status(400).json({
-//         success: false,
-//         message: "Category already exists.",
-//       });
-//     }
-
-//     // Generate Category_Id
-//     let categoryId = "CAT001";
-
-//     const [last] = await connection.query(
-//       `SELECT Category_Id
-//        FROM add_category
-//        ORDER BY id DESC
-//        LIMIT 1`
-//     );
-
-//     if (last.length > 0) {
-//       const lastId = last[0].Category_Id; // CAT001
-//       const nextNumber = parseInt(lastId.replace("CAT", ""), 10) + 1;
-
-//       categoryId = "CAT" + nextNumber.toString().padStart(3, "0");
-//     }
-
-//     // Insert category
-//     const [result] = await connection.execute(
-//       `INSERT INTO add_category
-//         (
-//           Category_Id,
-//           Item_Category,
-//           created_at,
-//           updated_at
-//         )
-//        VALUES
-//         (?, ?, NOW(), NOW())`,
-//       [categoryId, normalizedCategory]
-//     );
-
-//     await connection.commit();
-
-//     return res.status(201).json({
-//       success: true,
-//       message: "Category added successfully.",
-//       id: result.insertId,
-//       Category_Id: categoryId,
-//       Item_Category: normalizedCategory,
-//     });
-//   } catch (err) {
-//     if (connection) await connection.rollback();
-//     console.error("❌ Error adding category:", err);
-//     next(err);
-//   } finally {
-//     if (connection) connection.release();
-//   }
-// };
-// const editCategory = async (req, res, next) => {
-//   let connection;
-
-//   try {
-//     connection = await db.getConnection();
-//     await connection.beginTransaction();
-
-//     const { categoryId } = req.params;
-//     const { Item_Category } = req.body;
-
-//     if (!categoryId) {
-//       await connection.rollback();
-//       return res.status(400).json({
-//         success: false,
-//         message: "Category ID is required.",
-//       });
-//     }
-
-//     if (!Item_Category?.trim()) {
-//       await connection.rollback();
-//       return res.status(400).json({
-//         success: false,
-//         message: "Item Category is required.",
-//       });
-//     }
-
-//     const normalizedCategory = Item_Category.trim().replace(/\s+/g, " ");
-
-//     // Get existing category
-//     const [[existingCategory]] = await connection.query(
-//       `
-//       SELECT Category_Id, Item_Category
-//       FROM add_category
-//       WHERE Category_Id = ?
-//       LIMIT 1
-//       `,
-//       [categoryId]
-//     );
-
-//     if (!existingCategory) {
-//       await connection.rollback();
-//       return res.status(404).json({
-//         success: false,
-//         message: "Category not found.",
-//       });
-//     }
-
-//     const oldCategoryName = existingCategory.Item_Category;
-
-//     // Duplicate check
-//     const [duplicate] = await connection.query(
-//       `
-//       SELECT Category_Id
-//       FROM add_category
-//       WHERE LOWER(TRIM(Item_Category)) = ?
-//       AND Category_Id <> ?
-//       `,
-//       [normalizedCategory.toLowerCase(), categoryId]
-//     );
-
-//     if (duplicate.length > 0) {
-//       await connection.rollback();
-//       return res.status(400).json({
-//         success: false,
-//         message: "Category already exists.",
-//       });
-//     }
-
-//     // Update category master
-//     await connection.query(
-//       `
-//       UPDATE add_category
-//       SET
-//         Item_Category = ?,
-//         updated_at = NOW()
-//       WHERE Category_Id = ?
-//       `,
-//       [normalizedCategory, categoryId]
-//     );
-
-//     // Update all items using old category name
-//     await connection.query(
-//       `
-//       UPDATE add_item
-//       SET Item_Category = ?
-//       WHERE TRIM(Item_Category) = TRIM(?)
-//       `,
-//       [normalizedCategory, oldCategoryName]
-//     );
-
-//     await connection.commit();
-
-//     return res.status(200).json({
-//       success: true,
-//       message: "Category updated successfully.",
-//       Category_Id: categoryId,
-//       Item_Category: normalizedCategory,
-//     });
-//   } catch (err) {
-//     if (connection) await connection.rollback();
-//     console.error("❌ Error updating category:", err);
-//     next(err);
-//   } finally {
-//     if (connection) connection.release();
-//   }
-// };
+{/* category controllers */ }
 
 
 const addCategory = async (req, res, next) => {
@@ -7782,139 +6635,6 @@ const addCategory = async (req, res, next) => {
     if (connection) connection.release();
   }
 };
-
-// const editCategory = async (req, res, next) => {
-//   let connection;
-
-//   try {
-//     connection = await db.getConnection();
-//     await connection.beginTransaction();
-
-//     const { categoryId } = req.params;
-//     const { Item_Category, HUID_Charges } = req.body;
-
-//     if (!categoryId) {
-//       await connection.rollback();
-//       return res.status(400).json({
-//         success: false,
-//         message: "Category ID is required.",
-//       });
-//     }
-
-//     if (!Item_Category?.trim()) {
-//       await connection.rollback();
-//       return res.status(400).json({
-//         success: false,
-//         message: "Item Category is required.",
-//       });
-//     }
-
-//     const normalizedCategory = Item_Category.trim().replace(/\s+/g, " ");
-
-//     // Get existing category
-//     const [[existingCategory]] = await connection.query(
-//       `
-//       SELECT Category_Id, Item_Category, HUID_Charges
-//       FROM add_category
-//       WHERE Category_Id = ?
-//       LIMIT 1
-//       `,
-//       [categoryId]
-//     );
-
-//     if (!existingCategory) {
-//       await connection.rollback();
-//       return res.status(404).json({
-//         success: false,
-//         message: "Category not found.",
-//       });
-//     }
-
-//     const oldCategoryName = existingCategory.Item_Category;
-
-//     // Preserve existing HUID Charges if not provided
-//     const huidCharges =
-//       HUID_Charges === undefined
-//         ? Number(existingCategory.HUID_Charges || 0)
-//         : Number(HUID_Charges);
-
-//     // Validate HUID Charges
-//     if (
-//       !Number.isFinite(huidCharges) ||
-//       huidCharges < 0 ||
-//       !/^\d+(\.\d{1,2})?$/.test(String(
-//         HUID_Charges === undefined
-//           ? existingCategory.HUID_Charges ?? 0
-//           : HUID_Charges
-//       ))
-//     ) {
-//       await connection.rollback();
-
-//       return res.status(400).json({
-//         success: false,
-//         message: "HUID Charges must be a valid non-negative amount with up to 2 decimal places.",
-//       });
-//     }
-
-//     // Duplicate check
-//     const [duplicate] = await connection.query(
-//       `
-//       SELECT Category_Id
-//       FROM add_category
-//       WHERE LOWER(TRIM(Item_Category)) = ?
-//       AND Category_Id <> ?
-//       `,
-//       [normalizedCategory.toLowerCase(), categoryId]
-//     );
-
-//     if (duplicate.length > 0) {
-//       await connection.rollback();
-//       return res.status(400).json({
-//         success: false,
-//         message: "Category already exists.",
-//       });
-//     }
-
-//     // Update category master
-//     await connection.query(
-//       `
-//       UPDATE add_category
-//       SET
-//         Item_Category = ?,
-//         HUID_Charges = ?,
-//         updated_at = NOW()
-//       WHERE Category_Id = ?
-//       `,
-//       [normalizedCategory, huidCharges, categoryId]
-//     );
-
-//     // Update all items using old category name
-//     await connection.query(
-//       `
-//       UPDATE add_item
-//       SET Item_Category = ?
-//       WHERE TRIM(Item_Category) = TRIM(?)
-//       `,
-//       [normalizedCategory, oldCategoryName]
-//     );
-
-//     await connection.commit();
-
-//     return res.status(200).json({
-//       success: true,
-//       message: "Category updated successfully.",
-//       Category_Id: categoryId,
-//       Item_Category: normalizedCategory,
-//       HUID_Charges: huidCharges,
-//     });
-//   } catch (err) {
-//     if (connection) await connection.rollback();
-//     console.error("❌ Error updating category:", err);
-//     next(err);
-//   } finally {
-//     if (connection) connection.release();
-//   }
-// };
 
 const editCategory = async (req, res, next) => {
   let connection;
@@ -8098,49 +6818,6 @@ const editCategory = async (req, res, next) => {
 };
 
 
-// const getAllCategories = async (req, res, next) => {
-//   let connection;
-
-//   try {
-//     connection = await db.getConnection();
-
-//     const [rows] = await connection.query(
-//       `
-//       SELECT
-//         ac.*,
-//         COALESCE(cr.Rate_Per_Gram, 0.00) AS Rate_Per_Gram
-
-//       FROM add_category ac
-
-//       LEFT JOIN (
-//         SELECT
-//           Category_Id,
-//           Rate_Per_Gram
-//         FROM category_rates
-//         WHERE Rate_Id IN (
-//           SELECT MAX(Rate_Id)
-//           FROM category_rates
-//           GROUP BY Category_Id
-//         )
-//       ) cr
-//         ON cr.Category_Id = ac.Category_Id
-
-//       ORDER BY ac.created_at DESC
-//       `
-//     );
-
-//     return res.status(200).json(rows);
-
-//   } catch (err) {
-//     if (connection) await connection.rollback();
-//     console.error("❌ Error getting all categories:", err);
-//     next(err);
-
-//   } finally {
-//     if (connection) connection.release();
-//   }
-// };
-
 const getAllCategories = async (req, res, next) => {
   let connection;
 
@@ -8165,6 +6842,206 @@ const getAllCategories = async (req, res, next) => {
 
   } catch (err) {
     console.error("❌ Error getting all categories:", err);
+    next(err);
+
+  } finally {
+    if (connection) connection.release();
+  }
+};
+// const updateCategoryRate = async (req, res, next) => {
+//   let connection;
+
+//   try {
+//     connection = await db.getConnection();
+//     await connection.beginTransaction();
+
+//     const { categoryId } = req.params;
+//     const { Rate_Per_Gram } = req.body;
+
+//     // Validate Category ID
+//     if (!categoryId) {
+//       await connection.rollback();
+
+//       return res.status(400).json({
+//         success: false,
+//         message: "Category ID is required.",
+//       });
+//     }
+
+//     // Validate Rate
+//     const ratePerGram = Number(Rate_Per_Gram);
+
+//     if (
+//       Rate_Per_Gram === undefined ||
+//       Rate_Per_Gram === null ||
+//       String(Rate_Per_Gram).trim() === "" ||
+//       !Number.isFinite(ratePerGram) ||
+//       ratePerGram < 0 ||
+//       !/^\d+(\.\d{1,2})?$/.test(String(Rate_Per_Gram))
+//     ) {
+//       await connection.rollback();
+
+//       return res.status(400).json({
+//         success: false,
+//         message: "Rate per gram must be a valid non-negative amount with up to 2 decimal places.",
+//       });
+//     }
+
+//     // Check whether category exists
+//     const [[category]] = await connection.query(
+//       `
+//       SELECT Category_Id, Item_Category
+//       FROM add_category
+//       WHERE Category_Id = ?
+//       LIMIT 1
+//       FOR UPDATE
+//       `,
+//       [categoryId]
+//     );
+
+//     if (!category) {
+//       await connection.rollback();
+
+//       return res.status(404).json({
+//         success: false,
+//         message: "Category not found.",
+//       });
+//     }
+
+//     // Get latest category rate
+//     const [[currentRate]] = await connection.query(
+//       `
+//       SELECT Rate_Per_Gram
+//       FROM category_rates
+//       WHERE Category_Id = ?
+//       ORDER BY Rate_Id DESC
+//       LIMIT 1
+//       FOR UPDATE
+//       `,
+//       [categoryId]
+//     );
+
+//     // Avoid duplicate rate history
+//     if (
+//       currentRate &&
+//       Number(currentRate.Rate_Per_Gram) === ratePerGram
+//     ) {
+//       await connection.rollback();
+
+//       return res.status(200).json({
+//         success: true,
+//         message: "The submitted rate is already the current rate. No new record was created.",
+//         Category_Id: categoryId,
+//         Item_Category: category.Item_Category,
+//         Rate_Per_Gram: ratePerGram,
+//         inserted: false,
+//       });
+//     }
+
+//     // Insert new rate only when it is different
+//     const [result] = await connection.execute(
+//       `
+//       INSERT INTO category_rates
+//       (
+//         Category_Id,
+//         Rate_Per_Gram,
+//         created_at,
+//         updated_at
+//       )
+//       VALUES (?, ?, NOW(), NOW())
+//       `,
+//       [categoryId, ratePerGram]
+//     );
+
+//     await connection.commit();
+
+//     return res.status(201).json({
+//       success: true,
+//       message: "Category rate updated successfully.",
+//       Rate_Id: result.insertId,
+//       Category_Id: categoryId,
+//       Item_Category: category.Item_Category,
+//       Rate_Per_Gram: ratePerGram,
+//       inserted: true,
+//     });
+
+//   } catch (err) {
+//     if (connection) await connection.rollback();
+
+//     console.error("❌ Error updating category rate:", err);
+//     next(err);
+
+//   } finally {
+//     if (connection) connection.release();
+//   }
+// };
+
+const getCategoryRateHistory = async (req, res, next) => {
+  let connection;
+
+  try {
+    connection = await db.getConnection();
+
+    const { categoryId } = req.params;
+
+    // Validate Category ID
+    if (!categoryId) {
+      return res.status(400).json({
+        success: false,
+        message: "Category ID is required.",
+      });
+    }
+
+    // Check whether category exists
+    const [[category]] = await connection.query(
+      `
+      SELECT Category_Id, Item_Category
+      FROM add_category
+      WHERE Category_Id = ?
+      LIMIT 1
+      `,
+      [categoryId]
+    );
+
+    if (!category) {
+      return res.status(404).json({
+        success: false,
+        message: "Category not found.",
+      });
+    }
+
+    // Fetch complete rate history
+    const [rates] = await connection.query(
+      `
+      SELECT
+        Rate_Id,
+        Category_Id,
+        Rate_Per_Gram,
+        created_at,
+        updated_at
+      FROM category_rates
+      WHERE Category_Id = ?
+      ORDER BY Rate_Id DESC
+      `,
+      [categoryId]
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Category rate history fetched successfully.",
+      category: {
+        Category_Id: category.Category_Id,
+        Item_Category: category.Item_Category,
+      },
+      totalRecords: rates.length,
+      currentRate: rates.length > 0
+        ? rates[0].Rate_Per_Gram
+        : null,
+      history: rates,
+    });
+
+  } catch (err) {
+    console.error("❌ Error getting category rate history:", err);
     next(err);
 
   } finally {
@@ -8292,6 +7169,7 @@ const getAllCategoriesCursor = async (req, res, next) => {
     }
   }
 };
+
 const getItemsNotInCategory = async (req, res, next) => {
   let connection;
 
@@ -8342,6 +7220,7 @@ const getItemsNotInCategory = async (req, res, next) => {
     if (connection) connection.release();
   }
 };
+
 const moveItemsToCategory = async (req, res, next) => {
   let connection;
 
@@ -8351,14 +7230,20 @@ const moveItemsToCategory = async (req, res, next) => {
 
     const { Item_Category, itemIds } = req.body;
 
-    if (!Item_Category) {
+    // Validate category
+    if (!Item_Category?.trim()) {
+      await connection.rollback();
+
       return res.status(400).json({
         success: false,
         message: "Item Category is required",
       });
     }
 
+    // Validate selected items
     if (!Array.isArray(itemIds) || itemIds.length === 0) {
+      await connection.rollback();
+
       return res.status(400).json({
         success: false,
         message: "No items selected",
@@ -8374,7 +7259,7 @@ const moveItemsToCategory = async (req, res, next) => {
           updated_at = NOW()
       WHERE Item_Id IN (${placeholders})
       `,
-      [Item_Category, ...itemIds]
+      [Item_Category.trim(), ...itemIds]
     );
 
     await connection.commit();
@@ -8383,13 +7268,18 @@ const moveItemsToCategory = async (req, res, next) => {
       success: true,
       message: `${result.affectedRows} item(s) moved successfully`,
     });
+
   } catch (err) {
     if (connection) await connection.rollback();
+
+    console.error("❌ Error moving items to category:", err);
     next(err);
+
   } finally {
     if (connection) connection.release();
   }
 };
+
 /* ═══════════════════════════════════════
    ITEMS BY CATEGORY (cursor paginated, mirrors getItemBills)
    categoryId = "all" → every item, regardless of category
@@ -9178,6 +8068,7 @@ const addStockAdjustment = async (req, res, next) => {
     }
   }
 };
+
 const editStockAdjustment = async (req, res, next) => {
   let connection;
 
@@ -9650,6 +8541,7 @@ const editStockAdjustment = async (req, res, next) => {
     }
   }
 };
+
 const deleteStockAdjustment = async (req, res, next) => {
   let connection;
   try {
@@ -9779,6 +8671,7 @@ const deleteStockAdjustment = async (req, res, next) => {
     if (connection) connection.release();
   }
 };
+
 const fonts = {
   Helvetica: {
     normal: "Helvetica",
@@ -9992,6 +8885,7 @@ const printEachItemSalesPurchasesReport = async (req, res) => {
     res.status(500).json({ message: "PDF Print Error" });
   }
 };
+
 const addItemUnit = async (req, res, next) => {
   let connection;
 
@@ -10087,6 +8981,7 @@ const addItemUnit = async (req, res, next) => {
     if (connection) connection.release();
   }
 };
+
 const editItemUnit = async (req, res, next) => {
   let connection;
 
@@ -10227,6 +9122,7 @@ const editItemUnit = async (req, res, next) => {
     if (connection) connection.release();
   }
 };
+
 const getAllItemUnits = async (req, res, next) => {
   let connection;
   try {
@@ -10247,6 +9143,7 @@ const getAllItemUnits = async (req, res, next) => {
     return res.status(500).json({ message: "Internal Server Error" });
   }
 };
+
 const getAllItemUnitsCursor = async (req, res, next) => {
   let connection;
 
@@ -10542,55 +9439,12 @@ const getUnitConversions = async (req, res, next) => {
 };
 
 export {
-  addItem, importItemsExcel, validateImportItemRow,importItemRows,editItem, deleteItem, addCategory, editCategory, getAllItems, getItemsForDropdown, getItemByName, getAllCategories, getAllCategoriesCursor,
+  addItem, importItemsExcel, validateImportItemRow, importItemRows, editItem, deleteItem, addCategory,
+  editCategory, getAllItems, getItemsForDropdown, getItemByName,
+  getAllCategories,  getCategoryRateHistory, getAllCategoriesCursor,
   getItemsNotInCategory, moveItemsToCategory,
   eachItemSalesPurchaseDetails,
   printEachItemSalesPurchasesReport, eachItemBillAndInvoiceNumbers, addItemConversion, getItemConversions,
   getAllItemsForLedger, getItemByCode, getItemBills, getItemsByCategory, addStockAdjustment, editStockAdjustment,
   deleteStockAdjustment, addItemUnit, editItemUnit, getAllItemUnits, getAllItemUnitsCursor, getUnitConversions
 };
-// ALTER TABLE add_item
-
-
-// CHANGE COLUMN Item_Unit Primary_Unit VARCHAR(255) NULL AFTER `Item_Unit`,
-
-
-// ADD COLUMN Secondary_Unit VARCHAR(255) NULL
-// AFTER Primary_Unit,
-
-
-// ADD COLUMN Conversion_Rate DECIMAL(18,6) NULL
-// AFTER Secondary_Unit,
-
-// -- Opening stock entered from Item → Stock tab
-// ADD COLUMN Opening_Quantity DECIMAL(18,6) NULL DEFAULT NULL
-// AFTER Stock_Quantity,
-
-// -- Cost/value of opening stock
-// ADD COLUMN At_Price DECIMAL(10,2) NULL DEFAULT NULL
-// AFTER Opening_Quantity,
-
-// -- Date from which opening stock applies
-// ADD COLUMN As_Of_Date DATE NULL DEFAULT NULL
-// AFTER At_Price,
-
-// -- Low-stock warning level
-// ADD COLUMN Min_Stock DECIMAL(10,2) NULL DEFAULT NULL
-// AFTER As_Of_Date,
-
-// -- Storage location
-// ADD COLUMN Location VARCHAR(255) NULL DEFAULT NULL
-// AFTER Min_Stock;
-
-// }
-// | When bill was created | Unit used on bill | Item configuration NOW | OLD bill dropdown | NEW bill dropdown | Old stock effect              |
-// | --------------------- | ----------------- | ---------------------- | ----------------- | ----------------- | ----------------------------- |
-// | `None`                | None              | None                   | None              | None              | Stored `Base_Quantity`        |
-// | `None`                | None              | `Kg`                   | **Kg**            | **Kg**            | unchanged                     |
-// | `None`                | None              | `Kg + Gm`              | **Kg + Gm**       | **Kg + Gm**       | unchanged                     |
-// | `Kg`                  | Kg                | `Kg + Gm`              | **Kg + Gm**       | **Kg + Gm**       | unchanged                     |
-// | `Kg + Gm`             | **Kg**            | `Kg + Box`             | **Kg + Box**      | **Kg + Box**      | unchanged                     |
-// | `Kg + Gm`             | **Gm**            | `Kg + Box`             | **Kg + Gm**       | **Kg + Box**      | unchanged                     |
-// | `Kg + Gm`             | **Gm**            | secondary removed      | **Kg + Gm**       | **Kg**            | unchanged                     |
-// | `Kg + Gm`             | **Kg**            | secondary removed      | **Kg**            | **Kg**            | unchanged                     |
-// | `Kg + Gm`             | **Gm**            | rate changed           | **Kg + Gm**       | **Kg + Gm**       | old `Base_Quantity` unchanged |

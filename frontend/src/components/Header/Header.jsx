@@ -98,7 +98,7 @@ const Header = () => {
 
             {/* BUTTONS — full width, drop to 2nd line on mobile; inline on sm+ */}
             <div className="flex items-center gap-2 sm:gap-4 w-full sm:w-auto order-3 sm:order-2">
-              <button
+              {/* <button
                 type="button"
                 style={{ backgroundColor: "red" }}
                 onClick={() => navigate("/purchase/add")}
@@ -106,7 +106,7 @@ const Header = () => {
           sm:px-4 rounded"
               >
                 Add Purchase
-              </button>
+              </button> */}
 
               <button
                 type="button"

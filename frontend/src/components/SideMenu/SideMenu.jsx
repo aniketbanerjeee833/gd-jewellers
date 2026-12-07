@@ -293,27 +293,27 @@ if (
             //{ to: "/items/add", text: "Add Items" },
             //{ to: "/items/all-items", text: "Item Details" },
                 { to: "/items/all-items", text: "Items" },
-                { to: "/items/units", text: "Units" },
+                // { to: "/items/units", text: "Units" },
          
           ])}
           
         
-             {renderMenu("Purchase", <ShoppingCart size={20} />, [
+             {/* {renderMenu("Purchase", <ShoppingCart size={20} />, [
            
             //{ to: "/purchase/add", text: "Add Purchase" },
              { to: "/purchase/all-purchases", text: "  Purchase Bills " },
               { to: "/purchase/return", text: "Purchase Return" },
             { to: "/purchase/payment-out", text: "Payment Out" },
            
-          ])}
+          ])} */}
 
          
                {renderMenu("Sales", <IndianRupee size={20} />, [
             { to: "/sale/all-sales", text: "  Sale Invoices" },
           //  {to: "/sale/invoice", text: " Invoice" },
             //{ to: "/sale/add", text: "Add Sale" },
-              { to: "/sale/return", text: "Sale Return" },
-             { to: "/sale/payment-in", text: "Payment In" },
+            //   { to: "/sale/return", text: "Sale Return" },
+            //  { to: "/sale/payment-in", text: "Payment In" },
             
           
           ])}
@@ -323,24 +323,24 @@ if (
             { to: "/cash-bank/cash-in-hand", text: "Cash In Hand" },
             { to: "/cash-bank/bank-accounts", text: " Bank Accounts" },
           ])}
-           {renderMenu("Expense", <CalendarDays  size={20} />, [
+           {/* {renderMenu("Expense", <CalendarDays  size={20} />, [
            
             // { to: "/expense/add", text: "Add Expense" },
             { to: "/expense/categories", text: "Categories" },
              { to: "/expense/items", text: "Items" },
-          ])}
+          ])} */}
            {/* {renderMenu("Settings", <Settings  size={20} />, [
            
             { to: "/financial-year/add", text: "Financial Year" },
           
           ])} */}
-          {renderMenu("Utilities", <Wrench  size={20} />, [
+          {/* {renderMenu("Utilities", <Wrench  size={20} />, [
            
             
             { to: "/utilities/barcode-generator", text: "Barcode Generator" },
             { to: "/utilities/import-excel", text: "Import Excel" }
             
-          ])}
+          ])} */}
             <NavLink
               to="/settings"
               className={({ isActive }) => (isActive ? "menu-active" : "")}
@@ -382,7 +382,7 @@ if (
                  Barcode Scanner
                  </span>
             </NavLink> */}
-                   {
+                   {/* {
   renderMenu(
     "Reports",
     <ClipboardMinus size={20} />,
@@ -391,7 +391,7 @@ if (
        { to: "/reports/balance-sheet", text: "Balance Sheet" },
        { to: "/reports/all-transactions", text: "All Transactions" },
     ]
-  )} 
+  )}  */}
         </ul>
       </div>
     </>

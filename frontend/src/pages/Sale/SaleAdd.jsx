@@ -79,7 +79,7 @@ function ItemDropdownVirtualized({
 
   return (
     <div
-      style={{ width: "45rem" }}
+      style={{ width: "30rem" }}
       className="absolute z-20 w-full bg-white border border-gray-300 rounded-md shadow-lg"
     >
       {/* Add Item — stays a normal sticky element, outside the virtual scroll area */}
@@ -104,13 +104,16 @@ function ItemDropdownVirtualized({
       {/* Column header row — static, matches the old <thead> */}
       <div
         className="grid text-xs font-semibold bg-gray-100 border-b"
-        style={{ gridTemplateColumns: "10% 40% 20% 20% 10%", }}
+        style={{ 
+          gridTemplateColumns: "10% 90%",
+          //gridTemplateColumns: "10% 40% 20% 20% 10%"
+         }}
       >
         <div className="px-3 py-2">SL.NO</div>
         <div className="px-3 py-2">ITEM NAME</div>
-        <div className="px-3 py-2">SALE PRICE</div>
+        {/* <div className="px-3 py-2">SALE PRICE</div>
         <div className="px-3 py-2">PURCHASE PRICE</div>
-        <div className="px-3 py-2">STOCK</div>
+        <div className="px-3 py-2">STOCK</div> */}
       </div>
 
 
@@ -156,7 +159,8 @@ function ItemDropdownVirtualized({
                   onClick={() => onSelectItem(it, virtualRow.index)}
                   className="grid hover:bg-gray-100 cursor-pointer  text-sm"
                   style={{
-                    gridTemplateColumns: "10% 40% 20% 20% 10%",
+                    //gridTemplateColumns: "10% 40% 20% 20% 10%",
+                    gridTemplateColumns: "10% 90%",
                     position: "absolute",
                     top: 0,
                     left: 0,
@@ -168,14 +172,20 @@ function ItemDropdownVirtualized({
                 >
                   <div className="px-3">{virtualRow.index + 1}</div>
 
-                  <div className="px-3 truncate">
+                  <div
+                    className="px-3 truncate"
+                    title={`${it.Item_Name}`}
+                    //title={`${it.Item_Name}${it.Item_Code ? ` (${it.Item_Code})` : ""}`}
+                  >
                     {it.Item_Name}{" "}
-                    {it.Item_Code && (
-                      <span style={{ color: "#9ca3af", fontWeight: 400 }}>({it.Item_Code})</span>
-                    )}
+                    {/* {it.Item_Code && (
+                      <span style={{ color: "#9ca3af", fontWeight: 400 }}>
+                        ({it.Item_Code})
+                      </span>
+                    )} */}
                   </div>
 
-                  <div className="px-3 text-gray-600">{it.Sale_Price || 0}</div>
+                  {/* <div className="px-3 text-gray-600">{it.Sale_Price || 0}</div>
 
                   <div className="px-3 text-gray-600">
                     {it.Item_Type === "Service" ? "" : it.Purchase_Price ?? 0}
@@ -189,7 +199,7 @@ function ItemDropdownVirtualized({
                     }}
                   >
                     {it.Item_Type === "Service" ? "" : `${it.Stock_Quantity ?? 0} ${it.Primary_Unit || ""}`}
-                  </div>
+                  </div> */}
                 </div>
               );
             })}
@@ -264,6 +274,7 @@ export default function SaleAdd() {
     "Uttarakhand",
     "West Bengal"
   ];
+  const today = new Date().toISOString().split("T")[0];
   const dropdownRef = useRef(null);
   const categoryRefs = useRef([]); // store refs for category dropdowns
   const itemRefs = useRef([]);
@@ -271,142 +282,6 @@ export default function SaleAdd() {
   const baseSalePriceRef = useRef({});
   const baseSaleUnitRef = useRef({});
   // const masterMrpDiscountRef = useRef({});
-
-
-  const navigate = useNavigate();
-  const [partyCursor, setPartyCursor] = useState(null);
-  const partyScrollRef = useRef(null);
-  //const virtualPartyListRef = useRef(null);
-  const [partySearch, setPartySearch] = useState("");
-  //const [selectedParty, setSelectedParty] = useState(null);
-  const [newCategory, setNewCategory] = useState("");
-
-  const [showPartyModal, setShowPartyModal] = useState(false);
-  //const [showSplitBox, setShowSplitBox] = useState(false);
-  const [showGSTIN, setShowGSTIN] = useState("");
-  const {
-    data: partiesData,
-    isFetching: isPartiesFetching,
-  } = useGetAllPartiesCursorQuery({
-    cursor: partyCursor,
-    search: partySearch,
-    limit: 20,
-    scope: "sale-form-dropdown",
-  });
-  console.log("DROPDOWN DEBUG:", { partySearch, partyCursor, partiesData, isPartiesFetching })
-  const parties = partiesData?.parties || [];
-  const partiesHasMore = partiesData?.hasMore ?? false;
-  const partiesNextCursor = partiesData?.nextCursor ?? null;
-
-  const handlePartyLoadMore = useCallback(() => {
-    if (!partiesHasMore || !partiesNextCursor || isPartiesFetching) return;
-    setPartyCursor(partiesNextCursor);
-  }, [partiesHasMore, partiesNextCursor, isPartiesFetching]);
-
-  // reset cursor whenever the search text changes — starts a fresh page-1 fetch
-  // useEffect(() => {
-  //   setPartyCursor(null);
-  // }, [partySearch])
-  //const { data: parties } = useGetAllPartiesQuery();
-  const [showItemAddModal, setShowItemAddModal] = useState(false);
-  //const [newlyAddedItem, setNewlyAddedItem] = useState(null);
-
-  // find this line in your code and add refetch:
-  //const { data: items, refetch: refetchItems } = useGetAllItemsQuery();
-  const [rows, setRows] = useState([
-    {
-      itemSearch: "", itemOpen: false, isExistingItem: false, isHSNLocked: false,
-      isUnitLocked: false, CategoryOpen: false, categorySearch: "",
-      unitOpen: false, unitSearch: "",
-    }
-  ]);
-  const [activeItemRow, setActiveItemRow] = useState(null);
-
-  const [itemCursor, setItemCursor] = useState(null);
-
-  const activeSearch =
-    activeItemRow !== null
-      ? rows[activeItemRow]?.itemSearch || ""
-      : "";
-  const [debouncedSearch, setDebouncedSearch] = useState("");
-
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(activeSearch), 300);
-    return () => clearTimeout(timer);
-  }, [activeSearch]);
-  const {
-    data: items,
-    isFetching: isDropdownFetching,
-    refetch: refetchItems
-
-  } =
-    useGetItemsForDropdownQuery(
-      {
-        cursor: itemCursor,
-        search: debouncedSearch,
-        limit: 20,
-      },
-      {
-        skip: activeItemRow === null,
-      }
-    );
-
-  const dropdownScrollRefs = useRef({});
-
-  // helper to get/create the ref for row i
-  const getDropdownScrollRef = (i) => {
-    if (!dropdownScrollRefs.current[i]) {
-      dropdownScrollRefs.current[i] = { current: null };
-    }
-    return dropdownScrollRefs.current[i];
-  };
-
-
-
-  useEffect(() => {
-    setItemCursor(null);
-  }, [activeItemRow, activeSearch]);
-
-  const loadMoreItems = useCallback(() => {
-    if (
-      !isDropdownFetching &&
-      items?.hasMore &&
-      items?.nextCursor
-    ) {
-      setItemCursor(items.nextCursor);
-    }
-  }, [
-    isDropdownFetching,
-    items?.hasMore,
-    items?.nextCursor,
-  ]);
-
-
-
-  const [getItemByName] = useLazyGetItemByNameQuery();
-
-  const { data: banks = [], refetch: refetchBanks } = useGetAllBankAccountsQuery();
-  
-
-  const [open, setOpen] = useState(false);
-  const [showEditPartyModal, setShowEditPartyModal] = useState(false);
-  const [currentPartyDetails, setCurrentPartyDetails] = useState(null);
-  //const[categoryOpen,setCategoryOpen] = useState(false);
-  //const [showModal, setShowModal] = useState(false);
-  const [selected, setSelected] = useState([]);
-
-  //const [originalTotal, setOriginalTotal] = useState(null);
-  const today = new Date().toISOString().split("T")[0];
-  // add this state
-
-  // const [newCategory, setNewCategory] = useState("");
-
-  // const [confirmModal, setConfirmModal] = useState({
-  //   open: false,
-  //   item: null,
-  //   rowIndex: null
-  // });
-
   const {
     control,
     register,
@@ -489,6 +364,144 @@ export default function SaleAdd() {
       ],
     },
   });
+
+  const navigate = useNavigate();
+  const [partyCursor, setPartyCursor] = useState(null);
+  const partyScrollRef = useRef(null);
+  //const virtualPartyListRef = useRef(null);
+  const [partySearch, setPartySearch] = useState("");
+  //const [selectedParty, setSelectedParty] = useState(null);
+  const [newCategory, setNewCategory] = useState("");
+
+  const [showPartyModal, setShowPartyModal] = useState(false);
+  //const [showSplitBox, setShowSplitBox] = useState(false);
+  const [showGSTIN, setShowGSTIN] = useState("");
+  const {
+    data: partiesData,
+    isFetching: isPartiesFetching,
+  } = useGetAllPartiesCursorQuery({
+    cursor: partyCursor,
+    search: partySearch,
+    limit: 20,
+    scope: "sale-form-dropdown",
+  });
+  console.log("DROPDOWN DEBUG:", { partySearch, partyCursor, partiesData, isPartiesFetching })
+  const parties = partiesData?.parties || [];
+  const partiesHasMore = partiesData?.hasMore ?? false;
+  const partiesNextCursor = partiesData?.nextCursor ?? null;
+
+  const handlePartyLoadMore = useCallback(() => {
+    if (!partiesHasMore || !partiesNextCursor || isPartiesFetching) return;
+    setPartyCursor(partiesNextCursor);
+  }, [partiesHasMore, partiesNextCursor, isPartiesFetching]);
+
+  // reset cursor whenever the search text changes — starts a fresh page-1 fetch
+  // useEffect(() => {
+  //   setPartyCursor(null);
+  // }, [partySearch])
+  //const { data: parties } = useGetAllPartiesQuery();
+  const [showItemAddModal, setShowItemAddModal] = useState(false);
+  //const [newlyAddedItem, setNewlyAddedItem] = useState(null);
+
+  // find this line in your code and add refetch:
+  //const { data: items, refetch: refetchItems } = useGetAllItemsQuery();
+  const [rows, setRows] = useState([
+    {
+      itemSearch: "", itemOpen: false, isExistingItem: false, isHSNLocked: false,
+      isUnitLocked: false, CategoryOpen: false, categorySearch: "",
+      unitOpen: false, unitSearch: "",
+    }
+  ]);
+  const [activeItemRow, setActiveItemRow] = useState(null);
+
+  const [itemCursor, setItemCursor] = useState(null);
+
+  const activeSearch =
+    activeItemRow !== null
+      ? rows[activeItemRow]?.itemSearch || ""
+      : "";
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(activeSearch), 300);
+    return () => clearTimeout(timer);
+  }, [activeSearch]);
+
+  const saleCategory = watch("Sale_Category") || "";
+  const {
+    data: items,
+    isFetching: isDropdownFetching,
+    refetch: refetchItems
+
+  } =
+    useGetItemsForDropdownQuery(
+      {
+        cursor: itemCursor,
+        search: debouncedSearch,
+        category: saleCategory,
+        limit: 20,
+      },
+      {
+        skip: activeItemRow === null,
+      }
+    );
+
+  const dropdownScrollRefs = useRef({});
+
+  // helper to get/create the ref for row i
+  const getDropdownScrollRef = (i) => {
+    if (!dropdownScrollRefs.current[i]) {
+      dropdownScrollRefs.current[i] = { current: null };
+    }
+    return dropdownScrollRefs.current[i];
+  };
+
+
+  useEffect(() => {
+    setItemCursor(null);
+  }, [activeItemRow, activeSearch, saleCategory]);
+
+  const loadMoreItems = useCallback(() => {
+    if (
+      !isDropdownFetching &&
+      items?.hasMore &&
+      items?.nextCursor
+    ) {
+      setItemCursor(items.nextCursor);
+    }
+  }, [
+    isDropdownFetching,
+    items?.hasMore,
+    items?.nextCursor,
+  ]);
+
+
+
+  const [getItemByName] = useLazyGetItemByNameQuery();
+
+  const { data: banks = [], refetch: refetchBanks } = useGetAllBankAccountsQuery();
+
+
+  const [open, setOpen] = useState(false);
+  const [showEditPartyModal, setShowEditPartyModal] = useState(false);
+  const [currentPartyDetails, setCurrentPartyDetails] = useState(null);
+  //const[categoryOpen,setCategoryOpen] = useState(false);
+  //const [showModal, setShowModal] = useState(false);
+  const [selected, setSelected] = useState([]);
+
+  //const [originalTotal, setOriginalTotal] = useState(null);
+
+  // add this state
+
+  // const [newCategory, setNewCategory] = useState("");
+
+  // const [confirmModal, setConfirmModal] = useState({
+  //   open: false,
+  //   item: null,
+  //   rowIndex: null
+  // });
+
+
 
   const saleMode = watch("Sale_Mode");
 
@@ -2270,110 +2283,7 @@ export default function SaleAdd() {
                             // =========================
                             // MANUAL PARTY NAME
                             // =========================
-                            // onBlur={() => {
-                            //   setTimeout(() => {
-                            //     const typedValue =
-                            //       partySearch?.trim()?.toLowerCase();
 
-                            //     const matchedParty = parties.find(
-                            //       (p) =>
-                            //         p.Party_Name?.toLowerCase() ===
-                            //         typedValue
-                            //     );
-
-                            //     if (matchedParty) {
-                            //       setPartyCursor(null);   // ← add this
-                            //       setPartySearch(matchedParty.Party_Name);
-                            //       setValue("Phone_Number", matchedParty.Phone_Number || "", {
-                            //         shouldValidate: true,
-                            //         shouldDirty: true,
-                            //       });
-                            //       setValue(
-                            //         "Party_Name",
-                            //         matchedParty.Party_Name,
-                            //         {
-                            //           shouldValidate: true,
-                            //           shouldDirty: true,
-                            //         }
-                            //       );
-
-                            //       setValue(
-                            //         "GSTIN",
-                            //         matchedParty.GSTIN || "",
-                            //         {
-                            //           shouldValidate: true,
-                            //           shouldDirty: true,
-                            //         }
-                            //       );
-
-                            //       const defaultBilling =
-                            //         matchedParty.addresses?.find(
-                            //           (a) =>
-                            //             a.Address_Type === "Billing" &&
-                            //             a.Is_Default
-                            //         );
-
-                            //       setValue(
-                            //         "Billing_Address",
-                            //         defaultBilling?.Address_Text || "",
-                            //         {
-                            //           shouldValidate: true,
-                            //           shouldDirty: true,
-                            //         }
-                            //       );
-                            //       // if (!getValues("Billing_Name")?.trim()) {
-                            //       //   setBillingNameManuallyEntered(
-                            //       //     !!matchedParty.Billing_Name?.trim()
-                            //       //   );
-                            //       //   //setBillingNameManuallyEntered(false);
-
-                            //       //   setValue(
-                            //       //     "Billing_Name",
-                            //       //     matchedParty.Billing_Name || "",
-                            //       //     {
-                            //       //       shouldValidate: true,
-                            //       //       shouldDirty: true,
-                            //       //     }
-                            //       //   );
-                            //       // }
-                            //       if (!getValues("Billing_Name")?.trim()) {
-                            //         const billingName =
-                            //           matchedParty.Billing_Name?.trim() ||
-                            //           (enableBillingNameOfParties
-                            //             ? matchedParty.Party_Name?.trim()
-                            //             : "");
-
-                            //         setBillingNameManuallyEntered(!!billingName);
-
-                            //         setValue("Billing_Name", billingName, {
-                            //           shouldValidate: true,
-                            //           shouldDirty: true,
-                            //         });
-                            //       }
-                            //       // setBillingNameManuallyEntered(false);
-                            //       // setValue(
-                            //       //   "Billing_Name",
-                            //       //   matchedParty.Billing_Name || "",
-                            //       //   {
-                            //       //     shouldValidate: true,
-                            //       //     shouldDirty: true,
-                            //       //   }
-                            //       // );
-
-                            //       setCurrentPartyDetails(matchedParty);
-                            //     } else {
-                            //       //setPartyMatched(false);
-                            //       setBillingNameManuallyEntered(false);
-
-                            //       setValue("Billing_Name", "", {
-                            //         shouldValidate: true,
-                            //         shouldDirty: true,
-                            //       });
-                            //     }
-
-                            //     setOpen(false);
-                            //   }, 150);
-                            // }}
                             onBlur={() => {
                               setTimeout(() => {
                                 const typedValue =
@@ -3339,7 +3249,7 @@ export default function SaleAdd() {
                     >
                       {/* Add Category */}
                       <div
-                        
+
                         onMouseDown={(e) => {
                           e.preventDefault();
 
@@ -3649,7 +3559,7 @@ export default function SaleAdd() {
                   </div>
                 </div>
               )} */}
-              
+
 
 
 
@@ -3848,7 +3758,11 @@ export default function SaleAdd() {
                                     // EXACT ITEM LOOKUP FROM BACKEND
                                     // =====================================================
 
-                                    const response = await getItemByName(typedValue).unwrap();
+                                    // const response = await getItemByName(typedValue).unwrap();
+                                    const response = await getItemByName({
+                                      itemName: typedValue,
+                                      category: saleCategory,
+                                    }).unwrap();
 
                                     const matchedItem = response?.item;
 
@@ -7660,33 +7574,33 @@ export default function SaleAdd() {
         />
       )} */}
       {categoryModal.open && (
-                <AddItemCategoryModal
-                  mode={categoryModal.mode}
-                  categoryData={categoryModal.data}
-                  onClose={() =>
-                    setCategoryModal({
-                      open: false,
-                      mode: "add",
-                      data: null,
-                    })
-                  }
-                  onSave={async (savedCategory) => {
-                    setCategoryModal({
-                      open: false,
-                      mode: "add",
-                      data: null,
-                    });
+        <AddItemCategoryModal
+          mode={categoryModal.mode}
+          categoryData={categoryModal.data}
+          onClose={() =>
+            setCategoryModal({
+              open: false,
+              mode: "add",
+              data: null,
+            })
+          }
+          onSave={async (savedCategory) => {
+            setCategoryModal({
+              open: false,
+              mode: "add",
+              data: null,
+            });
 
-                    await refetchCategories();
+            await refetchCategories();
 
-                    // Automatically select the newly added category.
-                    if (savedCategory?.Item_Category) {
-                      handleSelect(savedCategory);
-                      setCategorySearch(savedCategory.Item_Category);
-                    }
-                  }}
-                />
-              )}
+            // Automatically select the newly added category.
+            if (savedCategory?.Item_Category) {
+              handleSelect(savedCategory);
+              setCategorySearch(savedCategory.Item_Category);
+            }
+          }}
+        />
+      )}
 
       {showAddUnitModal && (
         <AddUnitModal

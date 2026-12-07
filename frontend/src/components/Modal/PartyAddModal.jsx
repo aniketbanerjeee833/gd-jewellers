@@ -311,7 +311,7 @@ export default function PartyAddModal({ onClose, onSave, partyDetails, editingPa
 
             {/* ══ GST & ADDRESS ══ */}
             {activeTab === "GST & Address" && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
 
                 {/* col 1 — State + Email */}
                 <div className="flex flex-col gap-6">
@@ -476,7 +476,7 @@ export default function PartyAddModal({ onClose, onSave, partyDetails, editingPa
                 </div>
 
                 {/* col 3 — Shipping Addresses */}
-                <div className="flex flex-col gap-4">
+                {/* <div className="flex flex-col gap-4">
                   <div className="flex items-center justify-between">
                     <span className={labelCls}>Shipping Addresses</span>
                     <button type="button"
@@ -564,7 +564,7 @@ export default function PartyAddModal({ onClose, onSave, partyDetails, editingPa
                       );
                     })}
                   </div>
-                </div>
+                </div> */}
               </div>
             )}
 

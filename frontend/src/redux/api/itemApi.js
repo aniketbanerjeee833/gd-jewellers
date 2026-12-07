@@ -714,110 +714,105 @@ export const itemApi = createApi({
       /* ✅ FIX 1 — scoped to LIST id, matches your invalidation bundle */
       providesTags: [{ type: "Item", id: "LIST" }],
     }),
-    getItemsForDropdown: builder.query({
-      query: ({
-        cursor = null,
-        search = "",
-        limit = 20,
-      } = {}) => {
-        const params = new URLSearchParams();
+   getItemsForDropdown: builder.query({
+  query: ({
+    cursor = null,
+    search = "",
+    category = "",
+    limit = 20,
+  } = {}) => {
+    const params = new URLSearchParams();
 
-        if (cursor) {
-          params.append("cursor", cursor);
-        }
+    if (cursor) {
+      params.append("cursor", cursor);
+    }
 
-        if (search?.trim()) {
-          params.append(
-            "search",
-            search.trim()
-          );
-        }
+    if (search?.trim()) {
+      params.append("search", search.trim());
+    }
 
-        params.append(
-          "limit",
-          limit
-        );
+    if (category?.trim()) {
+      params.append("category", category.trim());
+    }
 
-        return `item/dropdown?${params.toString()}`;
-      },
+    params.append("limit", limit);
 
-      // =====================================================
-      // IMPORTANT
-      // Search must have its own cache
-      // =====================================================
+    return `item/dropdown?${params.toString()}`;
+  },
 
-      serializeQueryArgs: ({
-        queryArgs,
-      }) => ({
-        search:
-          queryArgs?.search?.trim() || "",
-      }),
+  // Separate cache for each search + category combination
+  serializeQueryArgs: ({ queryArgs }) => ({
+    search: queryArgs?.search?.trim() || "",
+    category: queryArgs?.category?.trim() || "",
+  }),
 
-      // =====================================================
-      // MERGE CURSOR RESULTS
-      // =====================================================
+  // Merge cursor results
+  merge: (currentCache, newData, { arg }) => {
+    // Initial request / new search / new category
+    if (!arg?.cursor) {
+      return newData;
+    }
 
-      merge: (
-        currentCache,
-        newData,
-        { arg }
-      ) => {
+    // Next cursor request
+    currentCache.items.push(...newData.items);
 
-        // New search / initial request
-        if (!arg?.cursor) {
-          return newData;
-        }
+    currentCache.hasMore = newData.hasMore;
+    currentCache.nextCursor = newData.nextCursor;
+  },
 
-        // Next cursor request
-        currentCache.items.push(
-          ...newData.items
-        );
+  // Fetch again when any relevant argument changes
+  forceRefetch: ({ currentArg, previousArg }) =>
+    currentArg?.cursor !== previousArg?.cursor ||
+    currentArg?.search !== previousArg?.search ||
+    currentArg?.category !== previousArg?.category ||
+    currentArg?.limit !== previousArg?.limit,
 
-        currentCache.hasMore =
-          newData.hasMore;
+  providesTags: [
+    {
+      type: "Item",
+      id: "DROPDOWN",
+    },
+  ],
+}),
+    // getItemByName: builder.query({
+    //   query: (name) =>
+    //     `item/by-name?name=${encodeURIComponent(
+    //       name.trim()
+    //     )}`,
 
-        currentCache.nextCursor =
-          newData.nextCursor;
-      },
-
-      // =====================================================
-      // FETCH AGAIN WHEN CURSOR OR SEARCH CHANGES
-      // =====================================================
-
-      forceRefetch: ({
-        currentArg,
-        previousArg,
-      }) =>
-        currentArg?.cursor !==
-        previousArg?.cursor ||
-        currentArg?.search !==
-        previousArg?.search ||
-        currentArg?.limit !==
-        previousArg?.limit,
-
-      providesTags: [
-        {
-          type: "Item",
-          id: "DROPDOWN",
-        },
-      ],
-    }),
+    //   providesTags: (result) =>
+    //     result?.item?.Item_Id
+    //       ? [
+    //         {
+    //           type: "Item",
+    //           id: result.item.Item_Id,
+    //         },
+    //       ]
+    //       : [],
+    // }),
     getItemByName: builder.query({
-      query: (name) =>
-        `item/by-name?name=${encodeURIComponent(
-          name.trim()
-        )}`,
+  query: ({ name, category = "" }) => {
+    const params = new URLSearchParams();
 
-      providesTags: (result) =>
-        result?.item?.Item_Id
-          ? [
-            {
-              type: "Item",
-              id: result.item.Item_Id,
-            },
-          ]
-          : [],
-    }),
+    params.append("name", name.trim());
+
+    if (category.trim()) {
+      params.append("category", category.trim());
+    }
+
+    return `item/by-name?${params.toString()}`;
+  },
+
+  providesTags: (result) =>
+    result?.item?.Item_Id
+      ? [
+          {
+            type: "Item",
+            id: result.item.Item_Id,
+          },
+        ]
+      : [],
+}),
 
     addItem: builder.mutation({
       query: ({ body }) => ({

@@ -81,7 +81,7 @@ function ItemDropdownVirtualized({
 
   return (
     <div
-      style={{ width: "45rem" }}
+      style={{ width: "30rem" }}
       className="absolute z-20 w-full bg-white border border-gray-300 rounded-md shadow-lg"
     >
       {/* Add Item — stays a normal sticky element, outside the virtual scroll area */}
@@ -106,13 +106,16 @@ function ItemDropdownVirtualized({
       {/* Column header row — static, matches the old <thead> */}
       <div
         className="grid text-xs font-semibold bg-gray-100 border-b"
-        style={{ gridTemplateColumns: "10% 40% 20% 20% 10%", }}
+        style={{ 
+          //gridTemplateColumns: "10% 40% 20% 20% 10%"
+          gridTemplateColumns: "10% 90%",
+         }}
       >
         <div className="px-3 py-2">SL.NO</div>
         <div className="px-3 py-2">ITEM NAME</div>
-        <div className="px-3 py-2">SALE PRICE</div>
+        {/* <div className="px-3 py-2">SALE PRICE</div>
         <div className="px-3 py-2">PURCHASE PRICE</div>
-        <div className="px-3 py-2">STOCK</div>
+        <div className="px-3 py-2">STOCK</div> */}
       </div>
 
 
@@ -158,7 +161,8 @@ function ItemDropdownVirtualized({
                   //onClick={() => onSelectItem(it, virtualRow.index)}
                   className="grid hover:bg-gray-100 cursor-pointer  text-sm"
                   style={{
-                    gridTemplateColumns: "10% 40% 20% 20% 10%",
+                    gridTemplateColumns: "10% 90%",
+                    //gridTemplateColumns: "10% 40% 20% 20% 10%",
                     position: "absolute",
                     top: 0,
                     left: 0,
@@ -170,14 +174,20 @@ function ItemDropdownVirtualized({
                 >
                   <div className="px-3">{virtualRow.index + 1}</div>
 
-                  <div className="px-3 truncate">
+                   <div
+                    className="px-3 truncate"
+                    title={`${it.Item_Name}`}
+                    //title={`${it.Item_Name}${it.Item_Code ? ` (${it.Item_Code})` : ""}`}
+                  >
                     {it.Item_Name}{" "}
-                    {it.Item_Code && (
-                      <span style={{ color: "#9ca3af", fontWeight: 400 }}>({it.Item_Code})</span>
-                    )}
+                    {/* {it.Item_Code && (
+                      <span style={{ color: "#9ca3af", fontWeight: 400 }}>
+                        ({it.Item_Code})
+                      </span>
+                    )} */}
                   </div>
 
-                  <div className="px-3 text-gray-600">{it.Sale_Price || 0}</div>
+                  {/* <div className="px-3 text-gray-600">{it.Sale_Price || 0}</div>
 
                   <div className="px-3 text-gray-600">
                     {it.Item_Type === "Service" ? "" : it.Purchase_Price ?? 0}
@@ -191,7 +201,7 @@ function ItemDropdownVirtualized({
                     }}
                   >
                     {it.Item_Type === "Service" ? "" : `${it.Stock_Quantity ?? 0} ${it.Primary_Unit || ""}`}
-                  </div>
+                  </div> */}
                 </div>
               );
             })}

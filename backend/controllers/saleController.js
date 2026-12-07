@@ -2033,6 +2033,7 @@ const addSale = async (req, res, next) => {
         });
       }
 
+
       // -------------------------------------------------------
       // FIND EXISTING ITEM
       // -------------------------------------------------------
@@ -2041,22 +2042,43 @@ const addSale = async (req, res, next) => {
 
       if (submittedItemId?.trim()) {
         [itemRows] = await connection.execute(
-          `SELECT id, Item_Id
-           FROM add_item
-           WHERE Item_Id = ?
-           LIMIT 1`,
+          `SELECT id, Item_Id, Item_Category
+     FROM add_item
+     WHERE Item_Id = ?
+     LIMIT 1`,
           [submittedItemId.trim()]
         );
       }
 
       if (itemRows.length === 0) {
         [itemRows] = await connection.execute(
-          `SELECT id, Item_Id
-           FROM add_item
-           WHERE TRIM(Item_Name) = TRIM(?)
-           LIMIT 1`,
+          `SELECT id, Item_Id, Item_Category
+     FROM add_item
+     WHERE TRIM(Item_Name) = TRIM(?)
+     LIMIT 1`,
           [Item_Name.trim()]
         );
+      }
+
+      // -------------------------------------------------------
+      // REJECT CATEGORY MISMATCH
+      // -------------------------------------------------------
+
+      if (itemRows.length > 0 && Sale_Category?.trim()) {
+        const existingCategory =
+          itemRows[0].Item_Category?.trim().toLowerCase() || "";
+
+        const selectedCategory =
+          Sale_Category.trim().toLowerCase();
+
+        if (existingCategory !== selectedCategory) {
+          await connection.rollback();
+
+          return res.status(400).json({
+            success: false,
+            message: `"${Item_Name}" belongs to "${itemRows[0].Item_Category || "Uncategorized"}" category. You cannot add it to a "${Sale_Category}" category.`,
+          });
+        }
       }
 
       let Item_Id;
@@ -2066,27 +2088,10 @@ const addSale = async (req, res, next) => {
       // -------------------------------------------------------
 
       if (itemRows.length === 0) {
-        const [itemResult] = 
-  //       await connection.execute(
-  //         `INSERT INTO add_item
-  //  (
-  //    Item_Name,
-  //    Item_HSN,
-  //    Item_Category,
-  //    Sale_Price,
-  //    created_at,
-  //    updated_at
-  //  )
-  //  VALUES (?, ?, ?, ?, NOW(), NOW())`,
-  //         [
-  //           Item_Name.trim(),
-  //           cleanValue(Item_HSN),
-  //            Sale_Category,
-  //           salePrice,
-  //         ]
-  //       );
-  await connection.execute(
-  `INSERT INTO add_item
+        const [itemResult] =
+
+          await connection.execute(
+            `INSERT INTO add_item
    (
      Item_Name,
      Item_HSN,
@@ -2096,12 +2101,12 @@ const addSale = async (req, res, next) => {
      updated_at
    )
    VALUES (?, ?, ?, NULL, NOW(), NOW())`,
-  [
-    Item_Name.trim(),
-    cleanValue(Item_HSN),
-    Sale_Category,
-  ]
-);
+            [
+              Item_Name.trim(),
+              cleanValue(Item_HSN),
+              Sale_Category,
+            ]
+          );
 
         const itemIdNum = itemResult.insertId;
 
@@ -2126,35 +2131,46 @@ const addSale = async (req, res, next) => {
         }
 
         // Update descriptive item master fields only.
-  //       await connection.execute(
-  //         `UPDATE add_item
-  //  SET
-  //    Item_HSN = ?,
-  //    Item_Category = ?,
-  //    Sale_Price = ?,
-  //    updated_at = NOW()
-  //  WHERE Item_Id = ?`,
-  //         [
-  //           cleanValue(Item_HSN),
-  //            Sale_Category,
-  //           salePrice,
-  //           Item_Id,
-  //         ]
-  //       );
-  await connection.execute(
-  `UPDATE add_item
+        //       await connection.execute(
+        //         `UPDATE add_item
+        //  SET
+        //    Item_HSN = ?,
+        //    Item_Category = ?,
+        //    Sale_Price = ?,
+        //    updated_at = NOW()
+        //  WHERE Item_Id = ?`,
+        //         [
+        //           cleanValue(Item_HSN),
+        //            Sale_Category,
+        //           salePrice,
+        //           Item_Id,
+        //         ]
+        //       );
+        await connection.execute(
+          `UPDATE add_item
    SET
      Item_HSN = ?,
-     Item_Category = ?,
-     Sale_Price = NULL,
      updated_at = NOW()
    WHERE Item_Id = ?`,
-  [
-    cleanValue(Item_HSN),
-    Sale_Category,
-    Item_Id,
-  ]
-);
+          [
+            cleanValue(Item_HSN),
+            Item_Id,
+          ]
+        );
+        // await connection.execute(
+        // `UPDATE add_item
+        //  SET
+        //    Item_HSN = ?,
+        //    Item_Category = ?,
+        //    Sale_Price = NULL,
+        //    updated_at = NOW()
+        //  WHERE Item_Id = ?`,
+        // [
+        //   cleanValue(Item_HSN),
+        //   Sale_Category,
+        //   Item_Id,
+        // ]
+
       }
 
       // -------------------------------------------------------
@@ -7350,14 +7366,18 @@ const editSale = async (req, res, next) => {
       // FIND EXISTING ITEM MASTER
       // -------------------------------------------------------
 
+      // -------------------------------------------------------
+      // FIND EXISTING ITEM MASTER
+      // -------------------------------------------------------
+
       let itemRows = [];
 
       if (submittedItemId?.trim()) {
         [itemRows] = await connection.execute(
-          `SELECT id, Item_Id
-           FROM add_item
-           WHERE Item_Id = ?
-           LIMIT 1`,
+          `SELECT id, Item_Id, Item_Category
+     FROM add_item
+     WHERE Item_Id = ?
+     LIMIT 1`,
           [submittedItemId.trim()]
         );
       }
@@ -7365,12 +7385,34 @@ const editSale = async (req, res, next) => {
       // Fallback to item name
       if (itemRows.length === 0) {
         [itemRows] = await connection.execute(
-          `SELECT id, Item_Id
-           FROM add_item
-           WHERE TRIM(Item_Name) = TRIM(?)
-           LIMIT 1`,
+          `SELECT id, Item_Id, Item_Category
+     FROM add_item
+     WHERE TRIM(Item_Name) = TRIM(?)
+     ORDER BY id DESC
+     LIMIT 1`,
           [Item_Name.trim()]
         );
+      }
+
+      // -------------------------------------------------------
+      // VALIDATE EXISTING ITEM CATEGORY
+      // -------------------------------------------------------
+
+      if (itemRows.length > 0 && Sale_Category?.trim()) {
+        const existingCategory =
+          itemRows[0].Item_Category?.trim().toLowerCase() || "";
+
+        const selectedCategory =
+          Sale_Category.trim().toLowerCase();
+
+        if (existingCategory !== selectedCategory) {
+          await connection.rollback();
+
+          return res.status(400).json({
+            success: false,
+            message: `"${Item_Name}" belongs to "${itemRows[0].Item_Category || "Uncategorized"}" category. You cannot add it to a "${Sale_Category}" category.`,
+          });
+        }
       }
 
       let Item_Id;
@@ -7394,8 +7436,8 @@ const editSale = async (req, res, next) => {
         Item_Id =
           "ITM" + nextId.toString().padStart(3, "0");
 
-      await connection.execute(
-  `INSERT INTO add_item
+        await connection.execute(
+          `INSERT INTO add_item
    (
      Item_Id,
      Item_Name,
@@ -7406,13 +7448,13 @@ const editSale = async (req, res, next) => {
      updated_at
    )
    VALUES (?, ?, ?, ?, NULL, NOW(), NOW())`,
-  [
-    Item_Id,
-    Item_Name.trim(),
-    Sale_Category,
-    cleanValue(Item_HSN) || "",
-  ]
-);
+          [
+            Item_Id,
+            Item_Name.trim(),
+            Sale_Category,
+            cleanValue(Item_HSN) || "",
+          ]
+        );
       }
 
       // -------------------------------------------------------
@@ -7430,22 +7472,35 @@ const editSale = async (req, res, next) => {
             message: `Existing item has no Item ID: ${Item_Name}.`,
           });
         }
+        //         await connection.execute(
+        //   `UPDATE add_item
+        //    SET
+        //      Item_Name = ?,
+        //      Item_HSN = ?,
+        //      Item_Category = ?,
+        //      Sale_Price = NULL,
+        //      updated_at = NOW()
+        //    WHERE Item_Id = ?`,
+        //   [
+        //     Item_Name.trim(),
+        //     cleanValue(Item_HSN) || "",
+        //     Sale_Category,
+        //     Item_Id,
+        //   ]
+        // );
         await connection.execute(
-  `UPDATE add_item
-   SET
-     Item_Name = ?,
-     Item_HSN = ?,
-     Item_Category = ?,
-     Sale_Price = NULL,
-     updated_at = NOW()
-   WHERE Item_Id = ?`,
-  [
-    Item_Name.trim(),
-    cleanValue(Item_HSN) || "",
-    Sale_Category,
-    Item_Id,
-  ]
-);
+          `UPDATE add_item
+     SET
+       Item_Name = ?,
+       Item_HSN = ?,
+       updated_at = NOW()
+     WHERE Item_Id = ?`,
+          [
+            Item_Name.trim(),
+            cleanValue(Item_HSN) || "",
+            Item_Id,
+          ]
+        );
         // await connection.execute(
         //   `UPDATE add_item
         //    SET
@@ -7458,7 +7513,7 @@ const editSale = async (req, res, next) => {
         //   [
         //     Item_Name.trim(),
         //     cleanValue(Item_HSN) || "",
-            
+
         //      Sale_Category,
         //     //cleanValue(Item_Category) || "",
         //     salePrice,
